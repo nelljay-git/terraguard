@@ -817,7 +817,17 @@ async function handleUsgs(env) {
         await recordFb(fbStatus);
         return `cross-duplicate ${dedupKey} (already announced by ${match.source}) | fb: ${fbStatus}`;
     }
-    await sendUsgsWebhook(latest, env);
+    // Discord is best-effort: a deleted/rate-limited webhook must never block
+    // the Facebook post or the video dispatch below. (A 404 here used to throw
+    // out of the whole handler and silently take FB + videos down with it.)
+    let dcStatus = "sent";
+    try {
+        await sendUsgsWebhook(latest, env);
+    }
+    catch (e) {
+        dcStatus = `discord failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`;
+        console.error(`[discord][usgs] ${dedupKey}: ${dcStatus}`);
+    }
     if (wantsVideo && !usgsFbOff && !fbPassesFilters(latest, env)) {
         const isAuto = env._isAuto === true;
         const videoMsg = await scheduleVideoWithRetry(isAuto);
@@ -829,14 +839,14 @@ async function handleUsgs(env) {
         await kv.put(`sent:${dedupKey}`, JSON.stringify({ ...latest, videoFinal: true, fbStatus, sentAt: new Date().toISOString() }), { expirationTtl: 60 * 60 * 24 * 30 });
         await kv.put(`sent:${earthquakeToEqId(latest)}`, dedupKey, { expirationTtl: 60 * 60 * 24 * 30 });
         await recordSent(kv, { source: "usgs", id: latest.usgsId, timeMs: latest.timeMs, lat, lng, mag });
-        return `sent ${dedupKey} M${latest.magnitude} ${latest.location} | fb: ${fbStatus} | ${videoMsg ?? "video dispatched (USGS final closes on render)"}`;
+        return `sent ${dedupKey} M${latest.magnitude} ${latest.location} | fb: ${fbStatus} | ${videoMsg ?? "video dispatched (USGS final closes on render)"} | dc: ${dcStatus}`;
     }
     if (!wantsVideo) {
         await kv.put("last_eq_id", dedupKey);
         await kv.put(`sent:${dedupKey}`, JSON.stringify({ ...latest, silent: true, sentAt: new Date().toISOString() }), { expirationTtl: 60 * 60 * 24 * 30 });
         await kv.put(`sent:${earthquakeToEqId(latest)}`, dedupKey, { expirationTtl: 60 * 60 * 24 * 30 });
         await recordSent(kv, { source: "usgs", id: latest.usgsId, timeMs: latest.timeMs, lat, lng, mag });
-        return `sent ${dedupKey} M${latest.magnitude} ${latest.location} | below render threshold (silent)`;
+        return `sent ${dedupKey} M${latest.magnitude} ${latest.location} | below render threshold (silent) | dc: ${dcStatus}`;
     }
     const fbStatus = await tryFbFinal();
     await recordFb(fbStatus);
@@ -844,7 +854,7 @@ async function handleUsgs(env) {
     await kv.put(`sent:${dedupKey}`, JSON.stringify({ ...latest, fbStatus, sentAt: new Date().toISOString() }), { expirationTtl: 60 * 60 * 24 * 30 });
     await kv.put(`sent:${earthquakeToEqId(latest)}`, dedupKey, { expirationTtl: 60 * 60 * 24 * 30 });
     await recordSent(kv, { source: "usgs", id: latest.usgsId, timeMs: latest.timeMs, lat, lng, mag });
-    return `sent ${dedupKey} M${latest.magnitude} ${latest.location} | fb: ${fbStatus}`;
+    return `sent ${dedupKey} M${latest.magnitude} ${latest.location} | fb: ${fbStatus} | dc: ${dcStatus}`;
 }
 
 // ===== USGS → Facebook: image now + video close =====
@@ -1268,7 +1278,17 @@ async function handleEmsc(env) {
     // Aftershock check: log this event into its country's sequence, and flag
     // it when it trails a larger mainshock in the same window.
     await trackAftershock(kv, env, latest, latest.unid);
-    await sendEmscWebhook(latest, env);
+    // Discord is best-effort: a deleted/rate-limited webhook must never block
+    // the Facebook post below. (A 404 here used to throw out of the whole
+    // handler and silently take EMSC FB posts down with it.)
+    let dcStatus = "sent";
+    try {
+        await sendEmscWebhook(latest, env);
+    }
+    catch (e) {
+        dcStatus = `discord failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`;
+        console.error(`[discord][emsc] ${dedupKey}: ${dcStatus}`);
+    }
     // Facebook auto-post — EMSC ONLY. Best-effort: never blocks or throws.
     let fbStatus = "skipped";
     try {
@@ -1283,7 +1303,7 @@ async function handleEmsc(env) {
     if (fbStatus.startsWith("posted"))
         await recordFbPosted(kv, { source: "emsc", id: latest.unid, timeMs: latest.timeMs, lat, lng, mag });
     await recordSent(kv, { source: "emsc", id: latest.unid, timeMs: latest.timeMs, lat, lng, mag });
-    return `sent ${dedupKey} M${latest.magnitude} ${latest.location} | fb: ${fbStatus}`;
+    return `sent ${dedupKey} M${latest.magnitude} ${latest.location} | fb: ${fbStatus} | dc: ${dcStatus}`;
 }
 
 // ===== Facebook auto-post (EMSC + PHIVOLCS + USGS — see per-source rules) =====
