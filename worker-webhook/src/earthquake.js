@@ -319,28 +319,31 @@ async function dispatchVideoRender(env, payload) {
     try {
         const enabled = !["false", "0", "no", "off", "disabled"].includes(String(env.REMEMBERING_ENABLED ?? "true").trim().toLowerCase());
         const autoPost = ["true", "1", "yes", "on"].includes(String(env.REMEMBERING_POST ?? "false").trim().toLowerCase());
-        if (!enabled || !autoPost) return;
         const rMin = parseFloat(env.REMEMBERING_MIN_MAG ?? "5.0");
         const mag = parseFloat(payload.magnitude);
-        if (!isNaN(rMin) && (isNaN(mag) || mag < rMin)) return;
-        const ctrl2 = new AbortController();
-        const t2 = setTimeout(() => ctrl2.abort(), 8000);
-        const r2 = await fetch(`https://api.github.com/repos/${repo}/dispatches`, {
-            method: "POST",
-            signal: ctrl2.signal,
-            headers: {
-                Accept: "application/vnd.github+json",
-                Authorization: `Bearer ${token}`,
-                "Content-Type": "application/json",
-                "User-Agent": "TerraGuard-Worker/1.0",
-            },
-            body: JSON.stringify({ event_type: "remembering-video", client_payload: payload }),
-        });
-        clearTimeout(t2);
-        if (r2.status === 204)
-            console.log(`[remembering] dispatch sent for ${payload.source} M${payload.magnitude}`);
-        else
-            console.error(`[remembering] dispatch HTTP ${r2.status}`);
+        const rememberingOk = enabled && autoPost && (isNaN(rMin) || (!isNaN(mag) && mag >= rMin));
+        // NOTE: skip the remembering dispatch only — never return out of the
+        // enclosing function here, or the news-video dispatch below is skipped too.
+        if (rememberingOk) {
+            const ctrl2 = new AbortController();
+            const t2 = setTimeout(() => ctrl2.abort(), 8000);
+            const r2 = await fetch(`https://api.github.com/repos/${repo}/dispatches`, {
+                method: "POST",
+                signal: ctrl2.signal,
+                headers: {
+                    Accept: "application/vnd.github+json",
+                    Authorization: `Bearer ${token}`,
+                    "Content-Type": "application/json",
+                    "User-Agent": "TerraGuard-Worker/1.0",
+                },
+                body: JSON.stringify({ event_type: "remembering-video", client_payload: payload }),
+            });
+            clearTimeout(t2);
+            if (r2.status === 204)
+                console.log(`[remembering] dispatch sent for ${payload.source} M${payload.magnitude}`);
+            else
+                console.error(`[remembering] dispatch HTTP ${r2.status}`);
+        }
     } catch (e) {
         console.error("[remembering] dispatch failed", e instanceof Error ? e.message : String(e));
     }
