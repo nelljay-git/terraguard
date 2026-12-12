@@ -115,26 +115,51 @@ function panelArea(area: string): string {
   return area.replace(/\s*\(\d[\d,]*\s+responses?\)\s*$/i, '').trim();
 }
 
-// 12-hour clock for display and speech: "05:27 PM", or "09:27 AM UTC" for
-// USGS/EMSC 24-hour UTC timestamps (seconds dropped). Bare 24h input is
-// converted too; anything unrecognized passes through untouched.
-export function formatTime12h(raw?: string): string {
-  if (!raw) return '';
-  const m = raw.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM|UTC)?$/i);
-  if (!m) return raw.trim();
-  let h = parseInt(m[1], 10);
-  if (isNaN(h)) return raw.trim();
-  const min = m[2];
-  const suffix = (m[3] || '').toUpperCase();
-  if (suffix === 'UTC') {
-    const ampm = h < 12 ? 'AM' : 'PM';
-    h = h % 12 || 12;
-    return `${String(h).padStart(2, '0')}:${min} ${ampm} UTC`;
+// Local-time formatting for the news render. USGS/EMSC ship UTC
+// ("12 December 2026 - 01:20:31 UTC"); the audience is Philippine, so those
+// are converted to Asia/Manila wall-clock. PHIVOLCS ships Philippine
+// wall-clock already ("12 December 2026 - 01:20 PM") — passed through with
+// only the clock normalized (seconds dropped, 24h -> 12h). Unrecognized
+// input passes through untouched. No zone labels anywhere.
+const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+export function formatLocalDateTime(datetime?: string): { date: string; time: string } {
+  const raw = (datetime ?? '').trim();
+  if (!raw) return { date: '', time: '' };
+  const [dateRaw = '', timeRaw = ''] = raw.split(' - ');
+  const date = dateRaw.trim();
+  const time = timeRaw.trim();
+  const um = date.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
+  const ut = time.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*UTC$/i);
+  if (um && ut) {
+    const monthIdx = MONTHS_LONG.findIndex((m) => m.toLowerCase() === um[2].toLowerCase());
+    const d = new Date(Date.UTC(parseInt(um[3], 10), monthIdx, parseInt(um[1], 10), parseInt(ut[1], 10), parseInt(ut[2], 10)));
+    if (monthIdx >= 0 && !isNaN(d.getTime())) {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Manila',
+        day: 'numeric', month: 'long', year: 'numeric',
+        hour: 'numeric', minute: '2-digit', hour12: true,
+      }).formatToParts(d);
+      const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+      return {
+        date: `${get('day')} ${get('month')} ${get('year')}`,
+        time: `${get('hour')}:${get('minute')} ${(get('dayPeriod') || '').toUpperCase()}`,
+      };
+    }
   }
-  if (suffix === 'AM' || suffix === 'PM') return `${String(h).padStart(2, '0')}:${min} ${suffix}`;
-  const ampm = h < 12 ? 'AM' : 'PM';
-  h = h % 12 || 12;
-  return `${String(h).padStart(2, '0')}:${min} ${ampm}`;
+  // PHIVOLCS / already-local: normalize the clock only.
+  const m = time.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+  let outTime = time;
+  if (m) {
+    let h = parseInt(m[1], 10);
+    if (!isNaN(h)) {
+      const suffix = (m[3] || '').toUpperCase();
+      const ampm = suffix || (h < 12 ? 'AM' : 'PM');
+      h = h % 12 || 12;
+      outTime = `${String(h).padStart(2, '0')}:${m[2]} ${ampm}`;
+    }
+  }
+  return { date, time: outTime };
 }
 
 // Damage figures use "$" for USD estimates; PHIVOLCS audiences read pesos.
@@ -153,8 +178,7 @@ export function buildNewsScript(eq: PhivolcsEarthquake, meta?: Partial<NewsMeta>
   const mag = String(eq.magnitude ?? '?');
   const place = (eq.location || 'an unspecified location').trim();
   const agency = ({ emsc: 'EMSC', usgs: 'USGS', phivolcs: 'PHIVOLCS' } as Record<string, string>)[meta?.source ?? ''] || 'USGS';
-  const [date, timeRaw] = (eq.datetime || '').split(' - ');
-  const time = formatTime12h(timeRaw);
+  const { date, time } = formatLocalDateTime(eq.datetime);
   const depthNum = parseFloat(eq.depth ?? '');
   const depth = isNaN(depthNum) ? 'an unconfirmed depth' : `${depthNum} kilometers`;
   const radius = estimateAffectedRadiusKm(mag);

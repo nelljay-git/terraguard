@@ -36,7 +36,7 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
-import { drawNewsFrame, buildNewsScript, newsTimeline, NEWS_DUR, formatTime12h, pesoLosses, type NewsMeta, type NewsScriptLine } from '../src/components/NewsVideoReport.js';
+import { drawNewsFrame, buildNewsScript, newsTimeline, NEWS_DUR, formatLocalDateTime, pesoLosses, type NewsMeta, type NewsScriptLine } from '../src/components/NewsVideoReport.js';
 import {
   W,
   H,
@@ -72,9 +72,7 @@ function detailsSlug(datetime: string, lat: string, lng: string): string {
 export function buildNewsCaption(quake: NewsQuakeInput, meta: NewsMeta): string {
   const mag = String(quake.magnitude ?? '?');
   const location = (quake.location || 'an unspecified location').trim();
-  const [dateRaw, timeRaw] = (quake.datetime || '').split(' - ');
-  const date = (dateRaw ?? '').trim();
-  const time = formatTime12h(timeRaw);
+  const { date, time } = formatLocalDateTime(quake.datetime);
   const depthNum = parseFloat(String(quake.depth ?? ''));
   const depth = isNaN(depthNum) ? 'an unconfirmed depth' : String(Math.round(depthNum));
   const src = (quake.source || '').toLowerCase();
