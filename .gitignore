@@ -45,3 +45,9 @@ worker-webhook/.wrangler/
 
 # Deploy configs with live secrets - never commit
 worker-webhook/wrangler-*.deploy.toml
+
+# Local scratch that once shipped to production by accident - never commit
+/preview/
+/testing.html
+/public/earth.jpg
+/public/sounds/meraj_*.mp3
