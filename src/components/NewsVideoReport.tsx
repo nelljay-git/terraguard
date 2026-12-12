@@ -115,6 +115,33 @@ function panelArea(area: string): string {
   return area.replace(/\s*\(\d[\d,]*\s+responses?\)\s*$/i, '').trim();
 }
 
+// 12-hour clock for display and speech: "05:27 PM", or "09:27 AM UTC" for
+// USGS/EMSC 24-hour UTC timestamps (seconds dropped). Bare 24h input is
+// converted too; anything unrecognized passes through untouched.
+export function formatTime12h(raw?: string): string {
+  if (!raw) return '';
+  const m = raw.trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM|UTC)?$/i);
+  if (!m) return raw.trim();
+  let h = parseInt(m[1], 10);
+  if (isNaN(h)) return raw.trim();
+  const min = m[2];
+  const suffix = (m[3] || '').toUpperCase();
+  if (suffix === 'UTC') {
+    const ampm = h < 12 ? 'AM' : 'PM';
+    h = h % 12 || 12;
+    return `${String(h).padStart(2, '0')}:${min} ${ampm} UTC`;
+  }
+  if (suffix === 'AM' || suffix === 'PM') return `${String(h).padStart(2, '0')}:${min} ${suffix}`;
+  const ampm = h < 12 ? 'AM' : 'PM';
+  h = h % 12 || 12;
+  return `${String(h).padStart(2, '0')}:${min} ${ampm}`;
+}
+
+// Damage figures use "$" for USD estimates; PHIVOLCS audiences read pesos.
+export function pesoLosses(losses: string, source?: string): string {
+  return (source ?? '').toLowerCase() === 'phivolcs' ? losses.replace(/\$/g, '₱') : losses;
+}
+
 // The reporter voiceover — doubles as the subtitle track. In the real
 // pipeline each line is TTS'd first and these timings are re-derived from
 // the audio durations (audio-first sync). Conditional lines mirror the
@@ -126,7 +153,8 @@ export function buildNewsScript(eq: PhivolcsEarthquake, meta?: Partial<NewsMeta>
   const mag = String(eq.magnitude ?? '?');
   const place = (eq.location || 'an unspecified location').trim();
   const agency = ({ emsc: 'EMSC', usgs: 'USGS', phivolcs: 'PHIVOLCS' } as Record<string, string>)[meta?.source ?? ''] || 'USGS';
-  const [date, time] = (eq.datetime || '').split(' - ');
+  const [date, timeRaw] = (eq.datetime || '').split(' - ');
+  const time = formatTime12h(timeRaw);
   const depthNum = parseFloat(eq.depth ?? '');
   const depth = isNaN(depthNum) ? 'an unconfirmed depth' : `${depthNum} kilometers`;
   const radius = estimateAffectedRadiusKm(mag);
@@ -138,7 +166,7 @@ export function buildNewsScript(eq: PhivolcsEarthquake, meta?: Partial<NewsMeta>
   const l4: string[] = [threatReal
     ? 'A tsunami threat is under evaluation — coastal residents should stay alert.'
     : 'Tsunami threat: none.'];
-  if (dmg) l4.push(`Early estimates point to ${dmg.losses} in possible losses.`);
+  if (dmg) l4.push(`Early estimates point to ${pesoLosses(dmg.losses, meta?.source)} in possible losses.`);
 
   const shakes = (meta?.shakes ?? []).filter((r) => r.area && r.intensity).slice(0, 3);
   const feltText = feltSentence(shakes);
@@ -430,7 +458,7 @@ export function drawNewsFrame(
   const threatLabel = (meta.threat || 'None').trim();
   cards.push({ label: 'TSUNAMI THREAT', value: threatLabel.toUpperCase(), color: threatColor(threatLabel) });
   const dmg = isKnownIntensity(meta.intensity) ? estimateDamage(eq.magnitude, meta.intensity) : null;
-  if (dmg) cards.push({ label: 'EST. LOSSES', value: dmg.losses, color: '#f59e0b' });
+  if (dmg) cards.push({ label: 'EST. LOSSES', value: pesoLosses(dmg.losses, meta.source), color: '#f59e0b' });
   cards.forEach((c, i) => {
     const start = tl.s4 + 0.25 * i;
     const p = easeOutCubic(clamp01((t - start) / 0.5));
@@ -684,6 +712,7 @@ export function NewsVideoReportModal({
   onClose: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const musicRef = useRef<HTMLAudioElement | null>(null);
   const recRef = useRef<MediaRecorder | null>(null);
   const viewRef = useRef<MosaicView | null>(null);
   const spokenRef = useRef<Set<number>>(new Set());
@@ -836,6 +865,26 @@ export function NewsVideoReportModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
+  // Background music (same track the headless renderer mixes in): quiet,
+  // loops, mirrors pause/restart. Autoplay is best-effort — if the browser
+  // blocks it, the preview is simply silent music-wise.
+  useEffect(() => {
+    const a = musicRef.current;
+    if (!a) return;
+    a.volume = 0.18;
+    a.loop = true;
+    a.play().catch(() => { /* blocked — preview keeps going without music */ });
+    return () => {
+      a.pause();
+      a.currentTime = 0;
+    };
+  }, []);
+
+  // Stop the music when the recording finishes.
+  useEffect(() => {
+    if (phase === 'done') musicRef.current?.pause();
+  }, [phase]);
+
   // Stop speech and free resources on unmount/close.
   useEffect(() => {
     return () => {
@@ -863,6 +912,11 @@ export function NewsVideoReportModal({
     runStartRef.current = performance.now();
     lastTRef.current = -1;
     spokenRef.current.clear();
+    const a = musicRef.current;
+    if (a) {
+      a.currentTime = 0;
+      a.play().catch(() => { /* ignore */ });
+    }
     try {
       window.speechSynthesis?.cancel();
     } catch {
@@ -878,6 +932,8 @@ export function NewsVideoReportModal({
       if (next) {
         baseRef.current = currentContentT();
         pausedRef.current = true;
+        const a = musicRef.current;
+        if (a) a.pause();
         try {
           window.speechSynthesis?.pause();
         } catch {
@@ -886,6 +942,8 @@ export function NewsVideoReportModal({
       } else {
         runStartRef.current = performance.now();
         pausedRef.current = false;
+        const a = musicRef.current;
+        if (a) a.play().catch(() => { /* ignore */ });
         try {
           window.speechSynthesis?.resume();
         } catch {
@@ -963,6 +1021,7 @@ export function NewsVideoReportModal({
         {mapError && <p className="text-muted" style={{ color: '#f59e0b' }}>{mapError}</p>}
         {phase === 'unsupported' && <p className="text-muted">Video recording is not supported in this browser.</p>}
         <canvas ref={canvasRef} width={W} height={H} className="video-canvas" />
+        <audio ref={musicRef} src="/sounds/news-bg-music.mp3" loop preload="auto" />
         {phase === 'preview' && (
           <div className="flex-center" style={{ gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
             <button type="button" className="action-btn flex-center" onClick={togglePause}>

@@ -19,8 +19,11 @@
 // but it is NOT auto-posted (set NEWS_ALLOW_SILENT=true to allow that).
 //
 // env knobs: NEWS_VOICE (default en-US-AndrewNeural), NEWS_RATE (default
-// "+10%"), NEWS_DESCRIPTION (FB caption override), FB_PAGE_ID,
-// FB_UPLOAD_TOKEN / FB_USER_ACCESS_TOKEN, FB_APP_SECRET.
+// "+10%"), NEWS_DESCRIPTION (FB caption override), NEWS_MUSIC_VOL (background
+// music level 0–1, default 0.18), FB_PAGE_ID, FB_UPLOAD_TOKEN /
+// FB_USER_ACCESS_TOKEN, FB_APP_SECRET.
+// Background music: public/sounds/news-bg-music.mp3, looped under the voice,
+// mixed low, and always trimmed to the report length (never extends it).
 //
 // Run: OUT_DIR=/tmp/news1 QUAKE_JSON='{...}' node dist-news-video/news-video-entry.mjs
 // (bundle first: npx esbuild scripts/news-video-entry.ts --bundle
@@ -33,7 +36,7 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
-import { drawNewsFrame, buildNewsScript, newsTimeline, NEWS_DUR, type NewsMeta, type NewsScriptLine } from '../src/components/NewsVideoReport.js';
+import { drawNewsFrame, buildNewsScript, newsTimeline, NEWS_DUR, formatTime12h, pesoLosses, type NewsMeta, type NewsScriptLine } from '../src/components/NewsVideoReport.js';
 import {
   W,
   H,
@@ -43,11 +46,12 @@ import {
   MOSAIC_D,
   esriTileUrls,
   epicenterMosaicPx,
+  hasTsunamiThreat,
   type MosaicView,
 } from '../src/components/VideoReport.js';
 import type { PhivolcsEarthquake } from '../src/api/phivolcs.js';
 import { fetchDyfiShakeText, fetchMmiContours, fetchUsgsCityShakeText } from '../src/lib/dyfi.js';
-import { extractShakeRows } from '../src/lib/videoMeta.js';
+import { extractShakeRows, estimateAffectedRadiusKm, estimateDamage, isKnownIntensity } from '../src/lib/videoMeta.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -61,23 +65,55 @@ function detailsSlug(datetime: string, lat: string, lng: string): string {
     .replace(/\//g, '_');
 }
 
-// FB caption for the news post: headline + the reporter script verbatim +
-// details link. Deliberately NOT reusing video-entry.ts's caption builders —
-// importing that module would execute its main() too once bundled (both
-// entries share the same import.meta.url).
-function buildNewsCaption(quake: NewsQuakeInput, script: NewsScriptLine[]): string {
-  const prefix = quake.finalReport ? '🟥 USGS FINAL REPORT' : '📰 BREAKING EARTHQUAKE REPORT';
+// FB caption for the news post — mirrors the spoken script scene-by-scene
+// so the post reads like the video. felt rows and intensity gate the same
+// way as the render. Overridable wholesale via NEWS_DESCRIPTION.
+// Exported for test harnesses; not part of the bundle's public surface.
+export function buildNewsCaption(quake: NewsQuakeInput, meta: NewsMeta): string {
+  const mag = String(quake.magnitude ?? '?');
+  const location = (quake.location || 'an unspecified location').trim();
+  const [dateRaw, timeRaw] = (quake.datetime || '').split(' - ');
+  const date = (dateRaw ?? '').trim();
+  const time = formatTime12h(timeRaw);
+  const depthNum = parseFloat(String(quake.depth ?? ''));
+  const depth = isNaN(depthNum) ? 'an unconfirmed depth' : String(Math.round(depthNum));
+  const src = (quake.source || '').toLowerCase();
+  const agency = src === 'phivolcs' ? 'PHIVOLCS' : src === 'emsc' ? 'EMSC' : 'USGS';
+  const intensity = (meta.intensity || '').trim();
+  const knownInt = isKnownIntensity(intensity);
+  const threat = (meta.threat || '').trim();
+  const threatPhrase = hasTsunamiThreat(threat) ? threat : 'none';
+  const dmg = knownInt ? estimateDamage(mag, intensity) : null;
+  const radius = estimateAffectedRadiusKm(mag);
+  const shakes = (meta.shakes ?? []).filter((r) => r.area && r.intensity).slice(0, 3);
   const slug = detailsSlug(quake.datetime ?? '', quake.latitude ?? '', quake.longitude ?? '');
-  return [
-    `${prefix} | M${quake.magnitude} — ${quake.location}`,
-    quake.datetime,
+  const lossSentence = dmg ? ` Early estimates point to ${pesoLosses(dmg.losses, src)} in possible losses.` : '';
+  const agencyLine = knownInt
+    ? `According to ${agency}, shaking reached intensity ${intensity}, with possible effects up to ${radius} from the epicenter.`
+    : `According to ${agency}, shaking reports are still being gathered from the region.`;
+
+  const lines = [
+    `📰 M${mag} — ${location} - ${date} - ${time}`,
     '',
-    ...script.map((l) => l.text),
+    `A magnitude ${mag} earthquake has struck near ${location}.`,
+    `The quake struck at ${time} on ${date}, at a depth of ${depth} kilometers.`,
+    agencyLine,
+    '',
+    `Tsunami threat: ${threatPhrase}.${lossSentence}`,
+  ];
+  if (shakes.length) {
+    lines.push('Shaking was felt strongest in:');
+    for (const s of shakes) lines.push(`${s.area.trim()} at intensity ${s.intensity}`);
+  }
+  lines.push(
+    '',
+    'Full details are in the link below. This has been your Terra Guard earthquake report.',
     '',
     `Details: https://terraguard-ph.pages.dev/details/${slug}`,
     '',
     '#Earthquake #TerraGuardPH #TerraGuard #EarthquakePH #Lindol',
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 interface NewsQuakeInput {
@@ -382,15 +418,43 @@ async function main(): Promise<void> {
     if (i % 240 === 0) console.log(`frame ${i}/${total}`);
   }
 
-  // ===== encode (frames + delayed voice clips) =====
+  // ===== encode (frames + delayed voice clips + background music) =====
+  // Background music: looped/trimmed to the report length and mixed quietly
+  // under the voice. The music never sets the video length — the frame
+  // count and tl.dur do; the WAV is conformed to the report instead.
+  const musicPath = path.join(process.cwd(), 'public', 'sounds', 'news-bg-music.mp3');
+  const hasMusic = fs.existsSync(musicPath);
+  if (!hasMusic) console.warn(`background music not found at ${musicPath} — rendering without it`);
+  const musicVol = Math.max(0, Math.min(1, parseFloat(process.env.NEWS_MUSIC_VOL ?? '0.18') || 0.18));
+  const dur = tl.dur.toFixed(2);
+  const fadeOutStart = Math.max(0, tl.dur - 2).toFixed(2);
+  const musicIdx = 1 + voiceClips.length;
+
   const mp4 = path.join(outDir, 'out.mp4');
   const ffmpegArgs = ['-y', '-framerate', String(outFps), '-i', path.join(outDir, 'frame%04d.png')];
   for (const c of voiceClips) ffmpegArgs.push('-i', c.file);
+  if (hasMusic) ffmpegArgs.push('-i', musicPath);
+
+  const parts: string[] = [];
+  voiceClips.forEach((c, i) => parts.push(`[${i + 1}:a]adelay=delays=${c.atMs}:all=1[a${i}]`));
   if (voiceClips.length > 0) {
-    const delays = voiceClips.map((c, i) => `[${i + 1}:a]adelay=delays=${c.atMs}:all=1[a${i}]`).join(';');
-    const mix = voiceClips.map((_, i) => `[a${i}]`).join('') +
-      `amix=inputs=${voiceClips.length}:duration=longest:dropout_transition=0:normalize=0[aout]`;
-    ffmpegArgs.push('-filter_complex', `${delays};${mix}`, '-map', '0:v', '-map', '[aout]', '-c:a', 'aac', '-b:a', '160k');
+    parts.push(voiceClips.map((_, i) => `[a${i}]`).join('') +
+      `amix=inputs=${voiceClips.length}:duration=longest:dropout_transition=0:normalize=0[avoice]`);
+  }
+  if (hasMusic) {
+    parts.push(`[${musicIdx}:a]aloop=loop=-1,atrim=0:${dur},asetpts=PTS-STARTPTS,volume=${musicVol},afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart}:d=2[mus]`);
+  }
+  let audioMap: string | null = null;
+  if (voiceClips.length > 0 && hasMusic) {
+    parts.push('[avoice][mus]amix=inputs=2:normalize=0:duration=longest[aout]');
+    audioMap = '[aout]';
+  } else if (voiceClips.length > 0) {
+    audioMap = '[avoice]';
+  } else if (hasMusic) {
+    audioMap = '[mus]';
+  }
+  if (audioMap) {
+    ffmpegArgs.push('-filter_complex', parts.join(';'), '-map', '0:v', '-map', audioMap, '-c:a', 'aac', '-b:a', '160k');
   }
   ffmpegArgs.push(
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', String(outFps),
@@ -453,7 +517,7 @@ async function main(): Promise<void> {
     const form = new FormData();
     form.append('access_token', resolved);
     if (proof) form.append('appsecret_proof', proof);
-    const caption = process.env.NEWS_DESCRIPTION || quake.description || buildNewsCaption(quake, script);
+    const caption = process.env.NEWS_DESCRIPTION || quake.description || buildNewsCaption(quake, meta);
     form.append('description', caption);
     form.append('source', new Blob([fs.readFileSync(mp4)], { type: 'video/mp4' }), 'news-report.mp4');
     const hosts = ['https://graph-video.facebook.com/v21.0', 'https://graph.facebook.com/v21.0'];
