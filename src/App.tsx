@@ -33,6 +33,7 @@ import { AiStudio } from './pages/AiStudio';
 import { MotionLab } from './pages/MotionLab';
 import { MOTION_FEATURE_ENABLED } from './lib/featureFlags';
 import RememberingDebug from './pages/RememberingDebug';
+import NewsVideoDebug from './pages/NewsVideoDebug';
 import './App.css';
 
 // Keyed wrapper so navigating between two /details/:id URLs remounts the
@@ -91,6 +92,7 @@ function App() {
           <Route path="/ai" element={<AiStudio />} />
           <Route path="/motion-lab" element={MOTION_FEATURE_ENABLED ? <MotionLab /> : <Navigate to="/" replace />} />
           <Route path="/remembering-debug" element={<RememberingDebug />} />
+          <Route path="/news-video-debug" element={<NewsVideoDebug />} />
           </Routes>
         </main>
       </div>

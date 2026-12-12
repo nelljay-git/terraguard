@@ -313,11 +313,13 @@ async function dispatchVideoRender(env, payload) {
         console.error("[video] dispatch failed", e instanceof Error ? e.message : String(e));
     }
     // Optional remembering-earthquake render (separate workflow). Reuses the
-    // same payload; gated by REMEMBERING_ENABLED (default on) and
-    // REMEMBERING_MIN_MAG (default 5.0).
+    // same payload; gated by REMEMBERING_POST (default OFF — opt-in) and
+    // REMEMBERING_MIN_MAG (default 5.0). REMEMBERING_ENABLED=false is still
+    // honored as a hard kill-switch for accounts that set it.
     try {
         const enabled = !["false", "0", "no", "off", "disabled"].includes(String(env.REMEMBERING_ENABLED ?? "true").trim().toLowerCase());
-        if (!enabled) return;
+        const autoPost = ["true", "1", "yes", "on"].includes(String(env.REMEMBERING_POST ?? "false").trim().toLowerCase());
+        if (!enabled || !autoPost) return;
         const rMin = parseFloat(env.REMEMBERING_MIN_MAG ?? "5.0");
         const mag = parseFloat(payload.magnitude);
         if (!isNaN(rMin) && (isNaN(mag) || mag < rMin)) return;
@@ -341,6 +343,37 @@ async function dispatchVideoRender(env, payload) {
             console.error(`[remembering] dispatch HTTP ${r2.status}`);
     } catch (e) {
         console.error("[remembering] dispatch failed", e instanceof Error ? e.message : String(e));
+    }
+    // Optional news-style Facebook video (reporter voice + subtitles,
+    // .github/workflows/news-video.yml). Same payload; gated by
+    // NEWS_VIDEO_POST (default OFF — opt-in) and NEWS_VIDEO_MIN_MAG
+    // (default 5.0). Set NEWS_VIDEO_POST=true on the worker to enable.
+    try {
+        const newsPost = ["true", "1", "yes", "on"].includes(String(env.NEWS_VIDEO_POST ?? "false").trim().toLowerCase());
+        if (!newsPost) return;
+        const nMin = parseFloat(env.NEWS_VIDEO_MIN_MAG ?? "5.0");
+        const mag = parseFloat(payload.magnitude);
+        if (!isNaN(nMin) && (isNaN(mag) || mag < nMin)) return;
+        const ctrl3 = new AbortController();
+        const t3 = setTimeout(() => ctrl3.abort(), 8000);
+        const r3 = await fetch(`https://api.github.com/repos/${repo}/dispatches`, {
+            method: "POST",
+            signal: ctrl3.signal,
+            headers: {
+                Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+                "User-Agent": "TerraGuard-Worker/1.0",
+            },
+            body: JSON.stringify({ event_type: "news-video", client_payload: payload }),
+        });
+        clearTimeout(t3);
+        if (r3.status === 204)
+            console.log(`[news-video] dispatch sent for ${payload.source} M${payload.magnitude}`);
+        else
+            console.error(`[news-video] dispatch HTTP ${r3.status}`);
+    } catch (e) {
+        console.error("[news-video] dispatch failed", e instanceof Error ? e.message : String(e));
     }
 }
 

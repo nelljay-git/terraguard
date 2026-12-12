@@ -1,0 +1,124 @@
+# News-style earthquake video for the Facebook Page: reporter voiceover
+# (Edge TTS), subtitles, map zoom-out -> slow zoom-in on a pulsing epicenter,
+# info cards. SEPARATE from video-report.yml (quake-video) — does not replace
+# or modify it. Triggered by repository_dispatch type "news-video" (wire the
+# worker once ready; see worker-webhook/src/earthquake.js NEWS_VIDEO_POST) or
+# manually below. Costs $0 (GitHub-hosted runner + free Edge TTS).
+#
+# Required repo secrets for posting: FB_PAGE_ID, FB_UPLOAD_TOKEN
+# (or FB_USER_ACCESS_TOKEN), optional FB_APP_SECRET. Without them the MP4
+# still renders and is kept as an artifact. The video is uploaded only when
+# the Edge TTS voiceover succeeded (NEWS_ALLOW_SILENT=true overrides).
+# Optional vars: NEWS_VOICE (default en-US-AndrewNeural), NEWS_RATE (default +10%),
+# NEWS_FPS (default 30).
+
+name: news-video
+
+on:
+  repository_dispatch:
+    types: [news-video]
+  workflow_dispatch:
+    inputs:
+      lat:
+        description: 'Epicenter latitude'
+        required: true
+        default: '6.45'
+      lng:
+        description: 'Epicenter longitude'
+        required: true
+        default: '126.12'
+      mag:
+        description: 'Magnitude'
+        required: true
+        default: '6.9'
+      place:
+        description: 'Location name'
+        required: false
+        default: 'GENERAL SANTOS, MINDANAO, PHILIPPINES'
+      datetime:
+        description: 'Event datetime string'
+        required: false
+        default: '14 September 2026 - 05:22 PM'
+      depth:
+        description: 'Depth km'
+        required: false
+        default: '10'
+      description:
+        description: 'Facebook video description (blank = standard caption)'
+        required: false
+        default: ''
+      usgsEventId:
+        description: 'USGS event id (optional — enables felt-report rows)'
+        required: false
+        default: ''
+
+# One render per USGS event id; duplicate dispatches queue instead of racing
+# (two Facebook posts of the same quake must not fan out). Manual runs get
+# their own group via run_id.
+concurrency:
+  group: news-video-${{ github.event.client_payload.usgsEventId || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Ensure FFmpeg
+        run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+
+      - name: Install Edge TTS (voice)
+        run: pip install --user edge-tts || pip install --user --break-system-packages edge-tts || echo "edge-tts unavailable — rendering silent (subtitles only)"
+
+      - name: Bundle renderer
+        run: npx esbuild scripts/news-video-entry.ts --bundle --platform=node --format=esm --external:react --external:lucide-react --external:canvas --loader:.css=empty --outfile=dist-news-video/news-video-entry.mjs
+
+      - name: Render + voice + upload
+        env:
+          DISPATCH_PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          MANUAL_LAT: ${{ inputs.lat }}
+          MANUAL_LNG: ${{ inputs.lng }}
+          MANUAL_MAG: ${{ inputs.mag }}
+          MANUAL_PLACE: ${{ inputs.place }}
+          MANUAL_DATETIME: ${{ inputs.datetime }}
+          MANUAL_DEPTH: ${{ inputs.depth }}
+          MANUAL_DESCRIPTION: ${{ inputs.description }}
+          MANUAL_USGS_ID: ${{ inputs.usgsEventId }}
+          OUT_DIR: news-video-out
+          NEWS_VOICE: ${{ vars.NEWS_VOICE }}
+          NEWS_RATE: ${{ vars.NEWS_RATE }}
+          NEWS_FPS: ${{ vars.NEWS_FPS }}
+          NEWS_DESCRIPTION: ${{ inputs.description }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_UPLOAD_TOKEN: ${{ secrets.FB_UPLOAD_TOKEN }}
+          FB_USER_ACCESS_TOKEN: ${{ secrets.FB_USER_ACCESS_TOKEN }}
+          FB_APP_SECRET: ${{ secrets.FB_APP_SECRET }}
+        run: |
+          if [ "$DISPATCH_PAYLOAD" = "null" ] || [ -z "$DISPATCH_PAYLOAD" ]; then
+            QUAKE_JSON=$(node -e "console.log(JSON.stringify({latitude:process.env.MANUAL_LAT,longitude:process.env.MANUAL_LNG,magnitude:process.env.MANUAL_MAG,place:process.env.MANUAL_PLACE,datetime:process.env.MANUAL_DATETIME,depth:process.env.MANUAL_DEPTH,description:process.env.MANUAL_DESCRIPTION,usgsEventId:process.env.MANUAL_USGS_ID||undefined}))")
+            export QUAKE_JSON
+          else
+            export QUAKE_JSON="$DISPATCH_PAYLOAD"
+          fi
+          mkdir -p news-video-out
+          node dist-news-video/news-video-entry.mjs
+
+      - name: Keep MP4 + debug artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: news-video
+          path: |
+            news-video-out/out.mp4
+            news-video-out/news.json
+          if-no-files-found: ignore
+          retention-days: 7

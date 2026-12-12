@@ -61,3 +61,13 @@ EMSC_MAX_LNG = "180"
 # FB posts do NOT trigger videos.
 # GH_DISPATCH_TOKEN = classic PAT with `repo` scope (GITHUB_TOKEN cannot
 # trigger dispatches). GH_REPO default "nelljay-git/terraguard".
+# Remembering videos (separate workflow, memorial-style cut): OFF by default.
+# REMEMBERING_POST = "true" to auto-dispatch the remembering render + FB/TikTok
+# upload for qualifying quakes; REMEMBERING_MIN_MAG (default "5.0") sets the
+# magnitude floor. REMEMBERING_ENABLED = "false" is a hard kill-switch.
+# News video (Andrew-voice TTS + subtitles, Facebook Page only; separate from
+# the Telegram/TikTok quake-video): OFF by default. NEWS_VIDEO_POST = "true"
+# to auto-dispatch the news render + FB upload for qualifying quakes;
+# NEWS_VIDEO_MIN_MAG (default "5.0") sets the magnitude floor. Same trigger
+# source as the quake video: USGS final reports only. The upload is skipped
+# if the voiceover fails (NEWS_ALLOW_SILENT=true overrides).

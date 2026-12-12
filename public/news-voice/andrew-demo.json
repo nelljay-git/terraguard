@@ -1,0 +1,42 @@
+{
+  "voice": "en-US-AndrewNeural",
+  "dur": 41.32,
+  "lines": [
+    {
+      "start": 0.6,
+      "end": 7.51,
+      "scene": "breaking",
+      "text": "We interrupt with breaking news — a magnitude 6.9 earthquake has struck near GENERAL SANTOS, MINDANAO, PHILIPPINES."
+    },
+    {
+      "start": 7.81,
+      "end": 13.95,
+      "scene": "datetime",
+      "text": "The quake struck at 05:22 PM on 14 September 2026, at a depth of 10 kilometers."
+    },
+    {
+      "start": 14.26,
+      "end": 20.79,
+      "scene": "focus",
+      "text": "According to USGS, shaking reached intensity VII, with possible effects up to ~200 km from the epicenter."
+    },
+    {
+      "start": 21.4,
+      "end": 27.47,
+      "scene": "status",
+      "text": "Tsunami threat: none. Early estimates point to ~$1M–$100M in possible losses."
+    },
+    {
+      "start": 28.4,
+      "end": 36.49,
+      "scene": "felt",
+      "text": "Shaking was felt strongest in General Santos City at intensity VII, then Koronadal City at intensity VI, and Davao City at intensity V."
+    },
+    {
+      "start": 36.79,
+      "end": 41.3,
+      "scene": "outro",
+      "text": "Full details are in the link below. This has been your Terra Guard earthquake report."
+    }
+  ]
+}

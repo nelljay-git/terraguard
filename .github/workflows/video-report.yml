@@ -1,14 +1,13 @@
 # Free headless video renderer: reuses the exact drawFrame() from
 # src/components/VideoReport.tsx via node-canvas. Triggered by the
-# earthquake worker (repository_dispatch) — for USGS events at/above
-# RENDER_MIN_MAG the video IS the FB final report (finalReport flag),
-# otherwise a FLASH-format video post, or manually. Costs $0
-# (GitHub-hosted runners: 2000 min/month free).
+# earthquake worker (repository_dispatch) for USGS events at/above
+# RENDER_MIN_MAG, or manually. Costs $0 (GitHub-hosted runners).
 #
-# Required repo secrets: FB_PAGE_ID, FB_UPLOAD_TOKEN (Page token with
-# pages_manage_posts — can be the same token the workers use).
-# Optional: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (for Telegram group -5405090766)
-# (upload steps are skipped without their secrets, MP4 kept as a 7-day artifact instead).
+# Optional: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (for Telegram group -5405090766).
+# TikTok via TIKTOK_* secrets (draft mode).
+# This pipeline no longer posts to Facebook — the Andrew-voice news report
+# (.github/workflows/news-video.yml, dispatch type "news-video") owns the
+# Facebook Page. MP4 is kept as a 7-day artifact.
 
 name: quake-video
 
@@ -42,7 +41,7 @@ on:
         required: false
         default: '10'
       description:
-        description: 'Facebook video description'
+        description: 'Video description (Telegram/TikTok caption)'
         required: false
         default: ''
 
@@ -77,10 +76,13 @@ jobs:
           MANUAL_DEPTH: ${{ inputs.depth }}
           MANUAL_DESCRIPTION: ${{ inputs.description }}
           OUT_DIR: video-out
-          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
-          FB_UPLOAD_TOKEN: ${{ secrets.FB_UPLOAD_TOKEN }}
-          FB_USER_ACCESS_TOKEN: ${{ secrets.FB_USER_ACCESS_TOKEN }}
-          FB_APP_SECRET: ${{ secrets.FB_APP_SECRET }}
+          # FB posting disabled here on 2026-12-12: the Andrew-voice news
+          # report (news-video.yml) owns the Facebook Page. This pipeline
+          # keeps Telegram + TikTok only.
+          FB_PAGE_ID: ''
+          FB_UPLOAD_TOKEN: ''
+          FB_USER_ACCESS_TOKEN: ''
+          FB_APP_SECRET: ''
         run: |
           if [ "$DISPATCH_PAYLOAD" = "null" ] || [ -z "$DISPATCH_PAYLOAD" ]; then
             QUAKE_JSON=$(node -e "console.log(JSON.stringify({latitude:process.env.MANUAL_LAT,longitude:process.env.MANUAL_LNG,magnitude:process.env.MANUAL_MAG,place:process.env.MANUAL_PLACE,datetime:process.env.MANUAL_DATETIME,depth:process.env.MANUAL_DEPTH,description:process.env.MANUAL_DESCRIPTION}))")

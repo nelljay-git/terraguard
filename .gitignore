@@ -29,6 +29,7 @@ dist-ssr
 
 # Headless renderer build output (generated)
 dist-video/
+dist-news-video/
 
 # Local scratch/test fixture
 worker-webhook/src/asdasdas.txt
