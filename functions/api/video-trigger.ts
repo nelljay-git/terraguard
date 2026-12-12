@@ -1,8 +1,15 @@
 // Manual "Post Video" endpoint behind the owner-gated button on /details.
 // Verifies the caller's Supabase login (must match ADMIN_EMAIL), then fires
-// a repository_dispatch to the free video renderer (GitHub Actions +
-// node-canvas + FFmpeg). The PAT never touches the browser. No magnitude
-// gate here — a human explicitly asked for this video.
+// TWO repository_dispatch events at the free renderers (GitHub Actions +
+// node-canvas + FFmpeg) with the same payload:
+//   1. "quake-video" — the classic renderer; results go to Telegram + TikTok
+//      (Facebook disabled in that workflow).
+//   2. "news-video"  — the Andrew-voice news report; posts to the Facebook Page.
+// Both workflows read the identical QUAKE_JSON shape (enrichment nested
+// under `extra`), so one payload feeds both. The PAT never touches the
+// browser. Each leg reports its own outcome so a news-dispatch failure
+// doesn't sink the classic one (and vice versa). No magnitude gate here —
+// a human explicitly asked for these videos.
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -74,55 +81,76 @@ export async function onRequest(context: { request: Request; env?: Record<string
     return json({ success: false, error: 'Missing/invalid latitude/longitude' }, 400);
   }
 
-  // --- 3. Fire the renderer ---
+  // --- 3. Fire both renderers ---
   const dispatchToken = String(e.GH_DISPATCH_TOKEN ?? '').trim();
   const repo = String(e.GH_REPO ?? DEFAULT_REPO).trim();
   if (!dispatchToken || !repo.includes('/')) {
     return json({ success: false, error: 'Video trigger not configured (GH_DISPATCH_TOKEN)' }, 500);
   }
-  try {
-    const r = await fetch(`https://api.github.com/repos/${repo}/dispatches`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${dispatchToken}`,
-        'Content-Type': 'application/json',
-        'User-Agent': 'TerraGuard-Pages/1.0',
-      },
-      body: JSON.stringify({
-        event_type: 'quake-video',
-        client_payload: {
-          source: esc(body.source) || 'manual',
-          latitude: String(body.latitude),
-          longitude: String(body.longitude),
-          magnitude: String(body.magnitude ?? ''),
-          depth: String(body.depth ?? ''),
-          place: esc(body.location).slice(0, 90),
-          datetime: esc(body.datetime),
-          // Enrichment from /details (intensity/threat/shakes/event id).
-          // Nested under ONE key: GitHub repository_dispatch rejects
-          // payloads with more than 10 top-level properties (HTTP 422).
-          extra: {
-            intensity: esc(body.intensity).slice(0, 10),
-            threat: esc(body.tsunamiThreat).slice(0, 60),
-            tsunamiThreat: esc(body.tsunamiThreat).slice(0, 60),
-            shakes: Array.isArray(body.shakes)
-              ? body.shakes.slice(0, 4).map((r) => {
-                  const row = (r ?? {}) as Record<string, unknown>;
-                  return { area: esc(row.area).slice(0, 40), intensity: esc(row.intensity).slice(0, 10) };
-                })
-              : [],
-            usgsEventId: esc(body.usgsEventId).slice(0, 32) || undefined,
-            infoNo: esc(body.infoNo).slice(0, 16) || undefined,
-          },
+  // Enrichment from /details (intensity/threat/shakes/event id). Nested
+  // under ONE key: GitHub repository_dispatch rejects payloads with more
+  // than 10 top-level properties (HTTP 422). Both workflows consume this
+  // exact envelope.
+  const clientPayload = {
+    source: esc(body.source) || 'manual',
+    latitude: String(body.latitude),
+    longitude: String(body.longitude),
+    magnitude: String(body.magnitude ?? ''),
+    depth: String(body.depth ?? ''),
+    place: esc(body.location).slice(0, 90),
+    datetime: esc(body.datetime),
+    extra: {
+      intensity: esc(body.intensity).slice(0, 10),
+      threat: esc(body.tsunamiThreat).slice(0, 60),
+      tsunamiThreat: esc(body.tsunamiThreat).slice(0, 60),
+      shakes: Array.isArray(body.shakes)
+        ? body.shakes.slice(0, 4).map((r) => {
+            const row = (r ?? {}) as Record<string, unknown>;
+            return { area: esc(row.area).slice(0, 40), intensity: esc(row.intensity).slice(0, 10) };
+          })
+        : [],
+      usgsEventId: esc(body.usgsEventId).slice(0, 32) || undefined,
+      infoNo: esc(body.infoNo).slice(0, 16) || undefined,
+    },
+  };
+  const dispatch = async (eventType: string): Promise<{ ok: boolean; detail?: string }> => {
+    try {
+      const r = await fetch(`https://api.github.com/repos/${repo}/dispatches`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${dispatchToken}`,
+          'Content-Type': 'application/json',
+          'User-Agent': 'TerraGuard-Pages/1.0',
         },
-      }),
-    });
-    if (r.status !== 204) {
-      return json({ success: false, error: `Dispatch HTTP ${r.status}` }, 502);
+        body: JSON.stringify({ event_type: eventType, client_payload: clientPayload }),
+      });
+      return r.status === 204 ? { ok: true } : { ok: false, detail: `HTTP ${r.status}` };
+    } catch (err) {
+      return { ok: false, detail: err instanceof Error ? err.message : String(err) };
     }
-    return json({ success: true });
-  } catch (err) {
-    return json({ success: false, error: err instanceof Error ? err.message : String(err) }, 502);
+  };
+  const [quake, news] = await Promise.all([
+    dispatch('quake-video'),
+    dispatch('news-video'),
+  ]);
+  if (!quake.ok && !news.ok) {
+    return json(
+      { success: false, error: `Both dispatches failed (classic: ${quake.detail}; news: ${news.detail})` },
+      502,
+    );
   }
+  if (!quake.ok) {
+    // News video is en route; only the classic render failed.
+    return json(
+      { success: false, error: `Classic video dispatch failed (${quake.detail}); news video was dispatched`, news: true },
+      502,
+    );
+  }
+  return json({
+    success: true,
+    quake: true,
+    news: news.ok,
+    ...(news.ok ? {} : { newsError: news.detail }),
+  });
 }

@@ -7,11 +7,12 @@ import { getSeverityColor, getSeverityLabel, haversineKm, timeAgo } from '../lib
 import { PH_PROVINCES, PH_CITIES } from '../data/phLocations';
 import { MapContainer, TileLayer, Marker, WMSTileLayer } from 'react-leaflet';
 import L from 'leaflet';
-import { ArrowLeft, ArrowRight, Info, Share2, Copy, Check, AlertTriangle, X, Map as MapIcon, Image as ImageIcon, ExternalLink, Waves, Menu, Download, Send, Loader2, Megaphone, Clapperboard, Upload, MoreHorizontal, Activity, Clock, MapPin, ChevronsRight } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Info, Share2, Copy, Check, AlertTriangle, X, Map as MapIcon, Image as ImageIcon, ExternalLink, Waves, Menu, Download, Send, Loader2, Megaphone, Clapperboard, Upload, MoreHorizontal, Activity, Clock, MapPin, ChevronsRight, Newspaper } from 'lucide-react';
 import { buildWaveform } from '../lib/seismogram';
 import { ImageModal } from '../components/ImageModal';
 import { StaticMapCover } from '../components/StaticMapCover';
 import { VideoReportModal } from '../components/VideoReport';
+import { NewsVideoReportModal } from '../components/NewsVideoReport';
 import { estimateAffectedRadiusKm, extractMaxIntensity, extractShakeRows } from '../lib/videoMeta';
 import { useAuth } from '../context/AuthContext';
 import { ActiveFaultsLayer } from '../components/ActiveFaultsLayer';
@@ -392,6 +393,7 @@ export function Details() {
   const [fbPostStatus, setFbPostStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');
   const [videoPostStatus, setVideoPostStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');
   const [showVideoReport, setShowVideoReport] = useState(false);
+  const [showNewsReport, setShowNewsReport] = useState(false);
   // Which intensity dataset the in-browser video report is built from.
   const [videoReportSource, setVideoReportSource] = useState<'reported' | 'instrumental'>('reported');
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -1122,10 +1124,11 @@ export function Details() {
     }
   };
 
-  // Video render trigger — same owner gating. Fires the free headless
-  // renderer (GitHub Actions); the PAT stays server-side in /api/video-trigger.
+  // Video render trigger — same owner gating. Fires BOTH headless renderers
+  // (classic quake-video → Telegram/TikTok, and the Andrew-voice news report
+  // → Facebook Page) via /api/video-trigger; the PAT stays server-side.
   // Rendering takes minutes: success here means "started", watch the
-  // Actions tab / Facebook page for the finished video.
+  // Actions tab / Telegram / Facebook page for the finished videos.
   const handlePostVideo = async () => {
     if (!earthquake || !isWebhookAuthorized || detailsLoading) return;
     if (videoPostStatus === 'sending') return;
@@ -1161,8 +1164,12 @@ export function Details() {
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok || !j.success) throw new Error(j.error || `HTTP ${res.status}`);
+      if (j.news === false) {
+        showBanner('info', `Renders started; news video failed: ${j.newsError || 'dispatch failed'}. Classic video is still rendering.`);
+      } else {
+        showBanner('success', 'Both renders started — news report → Facebook, classic video → Telegram/TikTok');
+      }
       setVideoPostStatus('success');
-      showBanner('success', 'Video render started — check Actions / Facebook in a few minutes');
       setTimeout(() => setVideoPostStatus('idle'), 5000);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -1288,10 +1295,14 @@ export function Details() {
                   <button className="more-item" role="menuitem" disabled={detailsLoading} onClick={() => { setMoreMenuOpen(false); setVideoReportSource('instrumental'); setShowVideoReport(true); }}>
                     <Activity size={14} aria-hidden="true" /> Video report (instrumental){detailsLoading ? '…' : ''}
                   </button>
+                  <button className="more-item" role="menuitem" disabled={detailsLoading} onClick={() => { setMoreMenuOpen(false); setShowNewsReport(true); }}>
+                    <Newspaper size={14} aria-hidden="true" /> News report{detailsLoading ? '…' : ''}
+                  </button>
                   <button className="more-item" role="menuitem" onClick={() => { setMoreMenuOpen(false); handleCopyDescription(); }}>
                     {copiedDesc ? <Check size={14} className="details-ok" aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />} Copy description
                   </button>
-                  <button className="more-item" role="menuitem" onClick={() => { setMoreMenuOpen(false); handlePostVideo(); }} disabled={videoPostStatus === 'sending' || detailsLoading}>
+                  <button className="more-item" role="menuitem" onClick={() => { setMoreMenuOpen(false); handlePostVideo(); }} disabled={videoPostStatus === 'sending' || detailsLoading}
+                    title="Renders both videos: classic report (Telegram/TikTok) and news report (Facebook Page)">
                     {videoPostStatus === 'sending' ? <Loader2 size={14} className="spinner-icon" aria-hidden="true" /> : <Upload size={14} aria-hidden="true" />} Post video{detailsLoading ? '…' : ''}
                   </button>
                   <button className="more-item" role="menuitem" onClick={() => { setMoreMenuOpen(false); handleSendToWebhook(); }} disabled={webhookStatus === 'sending'}>
@@ -1851,6 +1862,16 @@ export function Details() {
           quakeSource={dataSource}
           infoNo={dataSource === 'phivolcs' && bulletin ? String(bulletin.no) : undefined}
           onClose={() => setShowVideoReport(false)}
+        />
+      )}
+      {showNewsReport && earthquake && isWebhookAuthorized && (
+        <NewsVideoReportModal
+          earthquake={earthquake}
+          intensity={extractMaxIntensity(details?.instrumentalIntensities, details?.reportedIntensities)}
+          tsunamiThreat={tsunamiInfo?.label ?? ''}
+          shakes={(() => { const s = extractShakeRows(details?.reportedIntensities, 3); return s.length > 0 ? s : extractShakeRows(details?.instrumentalIntensities, 3); })()}
+          source={dataSource}
+          onClose={() => setShowNewsReport(false)}
         />
       )}
       </div>

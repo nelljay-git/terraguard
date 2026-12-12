@@ -1,15 +1,25 @@
-// News-style earthquake report: made for the future headless "news
-// earthquake" renderer (Facebook-only auto post). DEMO ONLY for now:
-// previewed at /news-video-debug. Nothing here is wired to posting, and the
+/* eslint-disable react-refresh/only-export-components --
+   Pure render pieces (buildNewsScript/newsTimeline/drawNewsFrame/NEWS_DUR)
+   are intentionally shared with the headless renderer and /news-video-debug,
+   mirroring VideoReport.tsx. The default export below is still the only
+   component. */
+// News-style earthquake report: a TV-reporter treatment of the same quake
+// data. Previewed at /news-video-debug, rendered headlessly for the
+// Facebook-only auto post (scripts/news-video-entry.ts), and opened in the
+// app via the admin-only "News report" modal below (Details page). The
 // existing quake-video pipeline (VideoReport.tsx + video-entry.ts) is
 // untouched.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { X, Download, Clapperboard, Pause, Play, RotateCcw, Volume2, VolumeX, Newspaper } from 'lucide-react';
 import type { PhivolcsEarthquake } from '../api/phivolcs';
 import {
   W, H, COLS, ROWS, TILE, MOSAIC_D,
   countryOf, severityWord, hasTsunamiThreat, threatColor, shakeChipColor,
+  esriTileUrls, epicenterMosaicPx,
   type MosaicView,
 } from './VideoReport';
-import { estimateAffectedRadiusKm, estimateDamage, isKnownIntensity } from '../lib/videoMeta';
+import { estimateAffectedRadiusKm, estimateDamage, isKnownIntensity, type ShakeRow } from '../lib/videoMeta';
+import './VideoReport.css';
 
 // News-style earthquake report: a TV-reporter treatment of the same quake
 // data. Portrait canvas (36s minimum, grows with the voiced script) with a
@@ -593,4 +603,401 @@ export function drawNewsFrame(
   ctx.fillRect(0, H - 6, W * clamp01(t / tl.dur), 6);
 
   ctx.restore();
+}
+
+// ─────────────────────────────────────────────────────────────
+// In-browser preview modal — opened from the Details "News report" menu
+// item (admin-only). Mirrors VideoReportModal: tiles load once, the
+// canvas loops the scripted timeline, and the news script is spoken with
+// the browser's voices (like /news-video-debug). In-browser narration
+// cannot be captured by MediaRecorder, so the recorded file carries video
+// only — the Facebook-bound render is built headlessly with the Andrew
+// voice (scripts/news-video-entry.ts).
+// ─────────────────────────────────────────────────────────────
+
+function speakLine(text: string) {
+  try {
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    const u = new SpeechSynthesisUtterance(text);
+    const voices = synth.getVoices();
+    const pick =
+      voices.find((v) => /en[-_]PH/i.test(v.lang)) ||
+      voices.find((v) => /en[-_](US|GB)/i.test(v.lang)) ||
+      voices.find((v) => /^en/i.test(v.lang));
+    if (pick) u.voice = pick;
+    u.rate = 1;
+    u.pitch = 1;
+    synth.speak(u);
+  } catch {
+    /* speech unsupported — the preview stays silent */
+  }
+}
+
+// Re-time the script for the browser voice (~1.7 words/s, a stand-in for
+// the measured Edge TTS pace) so subtitles track the speech roughly.
+function retimeForBrowserVoice(script: NewsScriptLine[]): NewsScriptLine[] {
+  if (script.length === 0) return script;
+  let cursor = script[0].start;
+  return script.map((l) => {
+    const words = l.text.split(/\s+/).filter(Boolean).length;
+    const d = Math.max(1.6, words / 1.7 + 0.35);
+    const start = Math.max(l.start, cursor);
+    const end = start + d;
+    cursor = end + 0.3;
+    return {
+      ...l,
+      start: Math.round(start * 100) / 100,
+      end: Math.round(end * 100) / 100,
+    };
+  });
+}
+
+function pickNewsMime(): string {
+  const cands = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+  if (typeof MediaRecorder === 'undefined') return '';
+  for (const c of cands) {
+    try {
+      if (MediaRecorder.isTypeSupported(c)) return c;
+    } catch {
+      /* ignore */
+    }
+  }
+  return '';
+}
+
+type NewsPhase = 'loading' | 'preview' | 'recording' | 'done' | 'unsupported';
+
+export function NewsVideoReportModal({
+  earthquake,
+  intensity,
+  tsunamiThreat,
+  shakes,
+  source,
+  onClose,
+}: {
+  earthquake: PhivolcsEarthquake;
+  intensity?: string;
+  tsunamiThreat?: string;
+  shakes?: ShakeRow[];
+  source?: string;
+  onClose: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const recRef = useRef<MediaRecorder | null>(null);
+  const viewRef = useRef<MosaicView | null>(null);
+  const spokenRef = useRef<Set<number>>(new Set());
+  const lastTRef = useRef(-1);
+  // Content-time clock: baseRef accumulates completed segments; runStartRef
+  // is the performance.now() at which the current running segment began.
+  // Unlike per-frame deltas this survives rAF throttling in background tabs.
+  const baseRef = useRef(0);
+  const runStartRef = useRef(0);
+  const pausedRef = useRef(false);
+  const voiceRef = useRef(true);
+  const videoUrlRef = useRef<string>('');
+
+  const [phase, setPhase] = useState<NewsPhase>('loading');
+  const [paused, setPaused] = useState(false);
+  const [voiceOn, setVoiceOn] = useState(true);
+  const [mapError, setMapError] = useState('');
+  const [videoUrl, setVideoUrl] = useState('');
+  const [mime, setMime] = useState('');
+
+  // Pre-warm the voices list so the first utterance gets the preferred
+  // en-PH / en-US / en-GB voice instead of whatever loads by default.
+  useEffect(() => {
+    try {
+      window.speechSynthesis?.getVoices();
+      const synth = window.speechSynthesis;
+      const onVoices = () => synth?.getVoices();
+      synth?.addEventListener?.('voiceschanged', onVoices);
+      return () => synth?.removeEventListener?.('voiceschanged', onVoices);
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  const meta = useMemo<NewsMeta>(
+    () => ({
+      intensity: intensity ?? '',
+      threat: tsunamiThreat ?? '',
+      source: source ?? 'usgs',
+      shakes: (shakes ?? []).slice(0, 3),
+    }),
+    [intensity, tsunamiThreat, shakes, source],
+  );
+  const metaRef = useRef(meta);
+  useEffect(() => {
+    metaRef.current = meta;
+  }, [meta]);
+
+  const script = useMemo(
+    () => retimeForBrowserVoice(buildNewsScript(earthquake, meta)),
+    [earthquake, meta],
+  );
+  const dur = useMemo(() => newsTimeline(script).dur, [script]);
+  const scriptRef = useRef(script);
+  const durRef = useRef(dur);
+  useEffect(() => {
+    scriptRef.current = script;
+    durRef.current = dur;
+  }, [script, dur]);
+
+  // Load map tiles once (same Esri mosaic the headless renderer uses).
+  useEffect(() => {
+    let cancelled = false;
+    const urls = esriTileUrls(earthquake);
+    Promise.all(
+      urls.map(
+        (src) =>
+          new Promise<HTMLImageElement | null>((resolve) => {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.onload = () => resolve(img);
+            img.onerror = () => resolve(null);
+            img.src = src;
+          }),
+      ),
+    ).then((results) => {
+      if (cancelled) return;
+      if (results.every((r) => !r)) {
+        setMapError('Map tiles failed to load — showing the news overlay on a dark background.');
+      }
+      const mosaic = document.createElement('canvas');
+      mosaic.width = COLS * TILE;
+      mosaic.height = ROWS * TILE;
+      const mctx = mosaic.getContext('2d');
+      if (mctx) {
+        mctx.fillStyle = '#0a0d12';
+        mctx.fillRect(0, 0, mosaic.width, mosaic.height);
+        results.forEach((img, i) => {
+          if (!img) return;
+          mctx.drawImage(img, (i % COLS) * TILE, Math.floor(i / COLS) * TILE, TILE, TILE);
+        });
+      }
+      const { epx, epy } = epicenterMosaicPx(earthquake);
+      viewRef.current = {
+        mosaic,
+        exD: (W - COLS * TILE * MOSAIC_D) / 2 + epx * MOSAIC_D,
+        eyD: (H - ROWS * TILE * MOSAIC_D) / 2 + epy * MOSAIC_D,
+      };
+      setPhase('preview');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [earthquake]);
+
+  // Render loop: preview loops forever; recording runs once and stops.
+  useEffect(() => {
+    if (phase !== 'preview' && phase !== 'recording') return;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+    baseRef.current = 0;
+    runStartRef.current = performance.now();
+    lastTRef.current = -1;
+    let raf = 0;
+    const tick = (now: number) => {
+      const tRaw = baseRef.current + (pausedRef.current ? 0 : (now - runStartRef.current) / 1000);
+      if (phase === 'recording' && tRaw >= durRef.current) {
+        const tEnd = durRef.current;
+        drawNewsFrame(ctx, viewRef.current, earthquake, metaRef.current, scriptRef.current, tEnd);
+        recRef.current?.stop();
+        return;
+      }
+      const t = phase === 'preview' ? tRaw % durRef.current : Math.min(tRaw, durRef.current);
+      // Wrap-around (or a manual restart): re-arm the spoken lines.
+      if (t < lastTRef.current - 0.4) {
+        try {
+          window.speechSynthesis?.cancel();
+        } catch {
+          /* ignore */
+        }
+        spokenRef.current.clear();
+      }
+      lastTRef.current = t;
+      if (voiceRef.current && !pausedRef.current) {
+        const lines = scriptRef.current;
+        for (let i = 0; i < lines.length; i++) {
+          const l = lines[i];
+          if (!spokenRef.current.has(i) && t >= l.start && t < l.start + 0.45) {
+            spokenRef.current.add(i);
+            speakLine(l.text);
+          }
+        }
+      }
+      drawNewsFrame(ctx, viewRef.current, earthquake, metaRef.current, scriptRef.current, t);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
+
+  // Stop speech and free resources on unmount/close.
+  useEffect(() => {
+    return () => {
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        /* ignore */
+      }
+      if (recRef.current && recRef.current.state !== 'inactive') {
+        try {
+          recRef.current.stop();
+        } catch {
+          /* ignore */
+        }
+      }
+      if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
+    };
+  }, []);
+
+  const currentContentT = () =>
+    pausedRef.current ? baseRef.current : baseRef.current + (performance.now() - runStartRef.current) / 1000;
+
+  const restart = () => {
+    baseRef.current = 0;
+    runStartRef.current = performance.now();
+    lastTRef.current = -1;
+    spokenRef.current.clear();
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      /* ignore */
+    }
+    pausedRef.current = false;
+    setPaused(false);
+  };
+
+  const togglePause = () => {
+    setPaused((prev) => {
+      const next = !prev;
+      if (next) {
+        baseRef.current = currentContentT();
+        pausedRef.current = true;
+        try {
+          window.speechSynthesis?.pause();
+        } catch {
+          /* ignore */
+        }
+      } else {
+        runStartRef.current = performance.now();
+        pausedRef.current = false;
+        try {
+          window.speechSynthesis?.resume();
+        } catch {
+          /* ignore */
+        }
+      }
+      return next;
+    });
+  };
+
+  const toggleVoice = () => {
+    setVoiceOn((prev) => {
+      const next = !prev;
+      voiceRef.current = next;
+      if (!next) {
+        try {
+          window.speechSynthesis?.cancel();
+        } catch {
+          /* ignore */
+        }
+      }
+      return next;
+    });
+  };
+
+  const startRecording = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const stream = typeof canvas.captureStream === 'function' ? canvas.captureStream(30) : null;
+    if (!stream) {
+      setPhase('unsupported');
+      return;
+    }
+    const type = pickNewsMime();
+    if (!type) {
+      setPhase('unsupported');
+      return;
+    }
+    const chunks: Blob[] = [];
+    const rec = new MediaRecorder(stream, { mimeType: type, videoBitsPerSecond: 24_000_000 });
+    rec.ondataavailable = (e: BlobEvent) => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+    rec.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      const blob = new Blob(chunks, { type: type.split(';')[0] });
+      if (videoUrlRef.current) URL.revokeObjectURL(videoUrlRef.current);
+      const url = URL.createObjectURL(blob);
+      videoUrlRef.current = url;
+      setVideoUrl(url);
+      setPhase('done');
+    };
+    recRef.current = rec;
+    setMime(type);
+    restart();
+    setPhase('recording');
+    rec.start(250);
+  };
+
+  const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+
+  return (
+    <div className="video-modal-backdrop" onClick={onClose}>
+      <div className="video-modal" role="dialog" aria-modal="true" aria-label="News report preview" onClick={(e) => e.stopPropagation()}>
+        <div className="video-modal-head">
+          <span className="flex-center" style={{ gap: '8px' }}>
+            <Newspaper size={18} />
+            News Report
+          </span>
+          <button type="button" className="action-btn flex-center" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+        {phase === 'loading' && <p className="text-muted">Loading map…</p>}
+        {mapError && <p className="text-muted" style={{ color: '#f59e0b' }}>{mapError}</p>}
+        {phase === 'unsupported' && <p className="text-muted">Video recording is not supported in this browser.</p>}
+        <canvas ref={canvasRef} width={W} height={H} className="video-canvas" />
+        {phase === 'preview' && (
+          <div className="flex-center" style={{ gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button type="button" className="action-btn flex-center" onClick={togglePause}>
+              {paused ? <Play size={16} /> : <Pause size={16} />}
+              <span>{paused ? 'Resume' : 'Pause'}</span>
+            </button>
+            <button type="button" className="action-btn flex-center" onClick={toggleVoice} aria-pressed={voiceOn}>
+              {voiceOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
+              <span>Voice {voiceOn ? 'on' : 'off'}</span>
+            </button>
+            <button type="button" className="action-btn flex-center" onClick={restart}>
+              <RotateCcw size={16} />
+              <span>Restart</span>
+            </button>
+            <button type="button" className="action-btn flex-center" onClick={startRecording}>
+              <Clapperboard size={16} />
+              <span>Record video</span>
+            </button>
+          </div>
+        )}
+        {phase === 'recording' && <p className="text-muted">Recording… keep this tab visible.</p>}
+        <p className="text-muted" style={{ fontSize: 11, textAlign: 'center', margin: 0 }}>
+          Preview speech uses your browser's voice and is not captured — recordings are silent.
+          The Facebook post is rendered headlessly with the Andrew voice.
+        </p>
+        {phase === 'done' && videoUrl && (
+          <div className="video-result">
+            <video src={videoUrl} controls playsInline className="video-preview" />
+            <a className="action-btn flex-center" href={videoUrl} download={`terraguard-news-report.${ext}`}>
+              <Download size={16} />
+              <span>Download .{ext}</span>
+            </a>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
