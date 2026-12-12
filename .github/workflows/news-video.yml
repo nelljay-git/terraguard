@@ -9,6 +9,8 @@
 # (or FB_USER_ACCESS_TOKEN), optional FB_APP_SECRET. Without them the MP4
 # still renders and is kept as an artifact. The video is uploaded only when
 # the Edge TTS voiceover succeeded (NEWS_ALLOW_SILENT=true overrides).
+# Optional: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID — after the render, the
+# video is also sent to the Telegram group (same secrets as quake-video).
 # Optional vars: NEWS_VOICE (default en-US-AndrewNeural), NEWS_RATE (default +10%),
 # NEWS_FPS (default 30).
 
@@ -111,6 +113,49 @@ jobs:
           fi
           mkdir -p news-video-out
           node dist-news-video/news-video-entry.mjs
+
+      - name: Telegram send
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NEWS_DESCRIPTION: ${{ inputs.description }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "Telegram skipped (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set)"
+            exit 0
+          fi
+          if [ ! -f "news-video-out/out.mp4" ]; then
+            echo "Telegram skipped (no news-video-out/out.mp4)"
+            exit 0
+          fi
+          # Same caption Facebook gets: NEWS_DESCRIPTION override, else the
+          # payload description, else the standard news caption.
+          CAPTION=$(node --input-type=module -e "
+            import fs from 'fs';
+            try {
+              const j = JSON.parse(fs.readFileSync('news-video-out/news.json','utf8'));
+              const mod = await import('file://' + process.cwd() + '/dist-news-video/news-video-entry.mjs');
+              const cap = process.env.NEWS_DESCRIPTION || (j.quake && j.quake.description) || (mod.buildNewsCaption ? mod.buildNewsCaption(j.quake, j.meta) : '');
+              if (cap && String(cap).trim()) { console.log(String(cap).trim()); process.exit(0); }
+              throw new Error('empty');
+            } catch (e) {
+              try {
+                const j2 = JSON.parse(fs.readFileSync('news-video-out/news.json','utf8'));
+                const mag = j2.quake?.magnitude ?? '?';
+                const place = j2.quake?.location ?? j2.quake?.place ?? '';
+                console.log('Terra Guard News: M' + mag + ' - ' + place);
+              } catch { console.log('Terra Guard News'); }
+            }
+          " 2>/dev/null || echo "Terra Guard News")
+          # Telegram caption limit is 1024 chars
+          CAPTION=$(echo "$CAPTION" | cut -c1-1000)
+          echo "Sending to Telegram chat $TELEGRAM_CHAT_ID"
+          # No parse_mode: raw & and < from place names would 400 with HTML mode.
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendVideo" \
+            -F chat_id="${TELEGRAM_CHAT_ID}" \
+            -F video="@news-video-out/out.mp4" \
+            -F caption="$CAPTION" | head -c 500; echo ""
 
       - name: Keep MP4 + debug artifact
         if: always()
