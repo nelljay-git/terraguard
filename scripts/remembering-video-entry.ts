@@ -19,7 +19,6 @@ import {
   FPS,
   DUR,
   WAVE_T,
-  CIRCLE_T,
   COLS,
   ROWS,
   TILE,
@@ -262,10 +261,11 @@ async function main(): Promise<void> {
 
   const mp4 = path.join(outDir, 'out.mp4');
   const sfxDir = path.join(process.cwd(), 'public', 'sounds');
+  // Ambient swell only: intro + epicenter-appear landed 0.5s apart over the
+  // long wave swell and felt unmatched on the remembering cut, so the mix is
+  // just the wave starting with the pulse.
   const sfxPlan = [
-    { file: 'intro.mp3', at: 0 },
     { file: 'wave-spread.mp3', at: Math.round(WAVE_T * 1000) },
-    { file: 'epicenter-appear.mp3', at: Math.round(CIRCLE_T * 1000) },
   ].filter((s) => {
     const ok = fs.existsSync(path.join(sfxDir, s.file));
     if (!ok) console.error('sfx missing, skipping:', s.file);
@@ -275,7 +275,11 @@ async function main(): Promise<void> {
   for (const s of sfxPlan) ffmpegArgs.push('-i', path.join(sfxDir, s.file));
   if (sfxPlan.length > 0) {
     const mix = sfxPlan.map((s, i) => `[${i + 1}:a]adelay=delays=${s.at}:all=1,volume=1.0[a${i}]`).join(';');
-    const mixed = sfxPlan.map((_, i) => `[a${i}]`).join('') + `amix=inputs=${sfxPlan.length}:duration=longest:dropout_transition=0,volume=2.2[aout]`;
+    // amix normalizes multi-input mixes down and volume restores punch. With a
+    // single source there is nothing to normalize, so no boost (2.2x would
+    // clip the swell).
+    const mixVolume = sfxPlan.length > 1 ? '2.2' : '1.0';
+    const mixed = sfxPlan.map((_, i) => `[a${i}]`).join('') + `amix=inputs=${sfxPlan.length}:duration=longest:dropout_transition=0,volume=${mixVolume}[aout]`;
     ffmpegArgs.push('-filter_complex', `${mix};${mixed}`, '-map', '0:v', '-map', '[aout]', '-c:a', 'aac');
   }
   ffmpegArgs.push('-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'pc', '-crf', '20', '-t', String(DUR), mp4);
