@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { drawNewsFrame, buildNewsScript, newsTimeline, type NewsMeta, type NewsScriptLine } from '../components/NewsVideoReport';
+import { drawNewsFrame, buildNewsScript, newsTimeline, NEWS_MAX_FELT_ROWS, type NewsMeta, type NewsScriptLine } from '../components/NewsVideoReport';
 import { W, H, COLS, ROWS, TILE, MOSAIC_D, esriTileUrls, epicenterMosaicPx, type MosaicView } from '../components/VideoReport';
-import { fetchDyfiShakeText, fetchMmiContours, fetchUsgsCityShakeText } from '../lib/dyfi';
-import { extractShakeRows } from '../lib/videoMeta';
+import { fetchDyfiPoints, fetchDyfiShakeText, fetchMmiContours, fetchUsgsCityShakeText, type DyfiPoint, type MmiContour } from '../lib/dyfi';
+import { extractShakeRows, maxIntensityLabel } from '../lib/videoMeta';
 import type { PhivolcsEarthquake } from '../api/phivolcs';
 
 // DEMO ONLY — preview page for the upcoming "news earthquake" video
@@ -116,6 +116,8 @@ export default function NewsVideoDebug() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const viewRef = useRef<MosaicView | null>(null);
+  const contoursRef = useRef<MmiContour[]>([]);
+  const dyfiRef = useRef<DyfiPoint[]>([]);
   const tRef = useRef(0);
   const t0Ref = useRef(0);
   const pausedRef = useRef(false);
@@ -193,6 +195,8 @@ export default function NewsVideoDebug() {
     setLoading(true);
     setStatus('loading tiles...');
     viewRef.current = null;
+    contoursRef.current = [];
+    dyfiRef.current = [];
     Promise.all(
       urls.map(
         (src) =>
@@ -240,22 +244,44 @@ export default function NewsVideoDebug() {
       if (!eventIdRef.current) return;
       // Top felt reports (strongest first) — DYFI first, PAGER as fallback,
       // the same products the Details page uses. Never blocks the preview.
+      let rows: ReturnType<typeof extractShakeRows> = [];
       try {
         let text = await fetchDyfiShakeText(eventIdRef.current);
         if (!text) text = await fetchUsgsCityShakeText(eventIdRef.current);
         if (cancelled) return;
-        const rows = extractShakeRows(text, 3);
-        if (rows.length > 0) setMeta((m) => ({ ...m, shakes: rows }));
+        rows = extractShakeRows(text, NEWS_MAX_FELT_ROWS);
+        if (rows.length > 0) {
+          // Keep the headline intensity at least as high as the felt rows.
+          setMeta((m) => ({
+            ...m,
+            shakes: rows,
+            intensity: maxIntensityLabel(m.intensity, ...rows.map((r) => r.intensity)),
+          }));
+        }
       } catch {
         /* felt reports are optional */
       }
       try {
-        const cs = await fetchMmiContours({ usgsEventId: eventIdRef.current });
+        const [cs, pts] = await Promise.all([
+          fetchMmiContours({ usgsEventId: eventIdRef.current }),
+          fetchDyfiPoints({
+            usgsEventId: eventIdRef.current,
+            datetime: quake.datetime,
+            source: 'usgs',
+            latitude: quake.latitude,
+            longitude: quake.longitude,
+          }),
+        ]);
         if (cancelled) return;
+        contoursRef.current = cs;
+        dyfiRef.current = pts;
         const maxV = cs.reduce((a, c) => Math.max(a, c.value || 0), 0);
-        const roman = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'][Math.max(1, Math.min(12, Math.round(maxV)))] || '';
-        if (roman) setMeta((m) => ({ ...m, intensity: roman }));
-        setStatus(`preview running (contours: ${cs.length})`);
+        const roman = cs.length > 0 && maxV > 0
+          ? ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'][Math.max(1, Math.min(12, Math.round(maxV)))] || ''
+          : '';
+        const best = maxIntensityLabel(roman, ...rows.map((r) => r.intensity));
+        if (best) setMeta((m) => ({ ...m, intensity: best }));
+        setStatus(`preview running (contours: ${cs.length}, dyfi: ${pts.length})`);
       } catch {
         setStatus('preview running (contours: err)');
       }
@@ -307,7 +333,7 @@ export default function NewsVideoDebug() {
         }
       }
       lastTRef.current = tt;
-      drawNewsFrame(ctx, viewRef.current, quake, metaRef.current, scriptRef.current, tt);
+      drawNewsFrame(ctx, viewRef.current, quake, metaRef.current, scriptRef.current, tt, contoursRef.current, dyfiRef.current);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);

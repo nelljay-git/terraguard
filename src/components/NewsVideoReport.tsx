@@ -12,13 +12,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Download, Clapperboard, Pause, Play, RotateCcw, Volume2, VolumeX, Newspaper } from 'lucide-react';
 import type { PhivolcsEarthquake } from '../api/phivolcs';
+import { fetchDyfiPoints, fetchMmiContours, type DyfiPoint, type MmiContour } from '../lib/dyfi';
 import {
   W, H, COLS, ROWS, TILE, MOSAIC_D,
   countryOf, severityWord, hasTsunamiThreat, threatColor, shakeChipColor,
-  esriTileUrls, epicenterMosaicPx,
+  esriTileUrls, epicenterMosaicPx, latLngToDisplayPx,
   type MosaicView,
 } from './VideoReport';
-import { estimateAffectedRadiusKm, estimateDamage, isKnownIntensity, type ShakeRow } from '../lib/videoMeta';
+import { estimateAffectedRadiusKm, estimateDamage, isKnownIntensity, maxIntensityLabel, type ShakeRow } from '../lib/videoMeta';
 import './VideoReport.css';
 
 // News-style earthquake report: a TV-reporter treatment of the same quake
@@ -32,6 +33,9 @@ import './VideoReport.css';
 // slow zoom-in + pulse focus -> info cards -> top felt intensities (when
 // available) -> outro.
 export const NEWS_DUR = 36; // minimum length (the felt line can extend it)
+// Maximum felt rows the news video collects/renders. The felt panel fits this
+// many rows by shrinking row height; any extra rows show as "+N more".
+export const NEWS_MAX_FELT_ROWS = 12;
 
 // Scenes are tagged on the script lines so the visual timeline follows the
 // voiceover automatically: the headless renderer re-times the lines from the
@@ -276,6 +280,15 @@ function fmtCoord(v: string, pos: string, neg: string): string {
   return `${Math.abs(n).toFixed(2)}°${n >= 0 ? pos : neg}`;
 }
 
+function mmiDotColor(cdi: number | null): string {
+  if (cdi == null) return '#94a3b8';
+  const v = Math.round(cdi);
+  if (v <= 2) return '#16a34a';
+  if (v <= 4) return '#ca8a04';
+  if (v <= 6) return '#ea580c';
+  return '#dc2626';
+}
+
 export function drawNewsFrame(
   ctx: CanvasRenderingContext2D,
   view: MosaicView | null,
@@ -283,6 +296,8 @@ export function drawNewsFrame(
   meta: NewsMeta,
   script: NewsScriptLine[],
   t: number,
+  contours: MmiContour[] = [],
+  dyfi: DyfiPoint[] = [],
 ) {
   const tl = newsTimeline(script);
   ctx.save();
@@ -320,6 +335,82 @@ export function drawNewsFrame(
   botGrad.addColorStop(1, 'rgba(0,0,0,0.6)');
   ctx.fillStyle = botGrad;
   ctx.fillRect(0, H - 380, W, 380);
+
+  // ===== USGS overlays: MMI contours (intensity line) + DYFI station dots =====
+  const focusLine = script.find((l) => l.scene === 'focus');
+  const feltLine = script.find((l) => l.scene === 'felt');
+  const contourA = focusLine
+    ? clamp01((t - (focusLine.start - 0.35)) / 0.8) * (1 - clamp01((t - (focusLine.end + 0.25)) / 0.8))
+    : 0;
+  if (view && contours.length > 0 && contourA > 0) {
+    const s = zoomAt(t, tl);
+    ctx.save();
+    ctx.translate(exD, eyD);
+    ctx.scale(s, s);
+    ctx.translate(-exD, -eyD);
+    ctx.globalAlpha = contourA;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const c of contours) {
+      for (const line of c.coords) {
+        if (!Array.isArray(line) || line.length < 2) continue;
+        ctx.beginPath();
+        line.forEach((pt, i) => {
+          if (!Array.isArray(pt) || pt.length < 2) return;
+          const { x, y } = latLngToDisplayPx(eq, pt[1], pt[0]);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        // Dark underlay keeps the contour readable over bright satellite tiles.
+        ctx.strokeStyle = 'rgba(5, 7, 12, 0.55)';
+        ctx.lineWidth = 6.5 / s;
+        ctx.stroke();
+        ctx.strokeStyle = c.color || '#ffffff';
+        ctx.lineWidth = 3 / s;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  // All DYFI responses that fall on the map, shown from the intensity line
+  // through the felt line (then faded out). Uncolored responses are dimmer.
+  const stationStart = focusLine ? focusLine.start - 0.35 : tl.s3;
+  const stationEnd = feltLine ? feltLine.end + 0.25 : (focusLine ? focusLine.end + 0.25 : tl.s4 + 0.5);
+  const stationA = clamp01((t - stationStart) / 0.7) * (1 - clamp01((t - stationEnd) / 0.6));
+  if (view && dyfi.length > 0 && stationA > 0) {
+    const s = zoomAt(t, tl);
+    const groups = new Map<string, Array<{ x: number; y: number; dim: boolean }>>();
+    for (const pt of dyfi) {
+      const { x, y } = latLngToDisplayPx(eq, pt.lat, pt.lng);
+      const color = mmiDotColor(pt.cdi);
+      const list = groups.get(color) ?? [];
+      list.push({ x, y, dim: pt.cdi == null });
+      groups.set(color, list);
+    }
+    ctx.save();
+    ctx.translate(exD, eyD);
+    ctx.scale(s, s);
+    ctx.translate(-exD, -eyD);
+    ctx.globalAlpha = stationA;
+    const dotR = 3.6 / s;
+    for (const [color, pts] of groups) {
+      for (const dim of [false, true]) {
+        const list = pts.filter((p) => p.dim === dim);
+        if (list.length === 0) continue;
+        ctx.globalAlpha = stationA * (dim ? 0.45 : 0.95);
+        ctx.fillStyle = color;
+        ctx.strokeStyle = 'rgba(5, 7, 12, 0.75)';
+        ctx.lineWidth = 1.3 / s;
+        for (const p of list) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, dotR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore();
+  }
 
   // ===== epicenter: targeting hairlines + pulsing signal rings =====
   const targetP = clamp01((t - (tl.s3 - 1)) / 2); // fades in as the zoom-in begins
@@ -512,21 +603,30 @@ export function drawNewsFrame(
     ctx.restore();
   });
 
-  // ===== top felt intensities (list panel, timed to its script line) =====
-  // Shown only when the agency published place-specific felt reports. Each
-  // row cascades in under the info cards: intensity chip, place name and a
-  // shake-amplitude bar. Kept on screen through its sentence, then fades.
-  const shakes = (meta.shakes ?? []).filter((r) => r.area && r.intensity).slice(0, 3);
+  // ===== felt intensities panel (list, timed to its script line) =====
+  // Shown only when the agency published place-specific felt reports. The
+  // panel lists the top three rows, matching the spoken line.
+  const allShakes = (meta.shakes ?? []).filter((r) => r.area && r.intensity);
+  const shakes = allShakes.slice(0, 3);
   if (shakes.length > 0 && tl.feltStart >= 0) {
     const panelA = clamp01((t - (tl.feltStart - 0.3)) / 0.4) * (1 - clamp01((t - (tl.feltEnd + 0.2)) / 0.5));
     if (panelA > 0) {
       const rank: Record<string, number> = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10, XI: 11, XII: 12 };
+      const n = shakes.length;
       const pw = 400;
-      const rowH = 94;
       const headH = 64;
-      const ph = headH + shakes.length * rowH + 14;
+      const rowH = 94;
+      const ph = headH + n * rowH + 10;
       const px = W - 48 - pw;
-      const py = Math.min(170 + 4 * (86 + 14) + 26, H - 420 - ph);
+      const py = Math.min(170 + 4 * (86 + 14) + 26, H - 260 - ph);
+      const fs = rowH >= 80 ? 20 : rowH >= 64 ? 18 : rowH >= 52 ? 16 : 14;
+      const lineH = Math.round(fs * 1.12);
+      const maxNameLines = rowH >= 56 ? 2 : 1;
+      const chipH = Math.min(rowH - 10, rowH >= 78 ? 44 : rowH >= 60 ? 36 : 28);
+      const chipW = chipH >= 38 ? 62 : chipH >= 32 ? 52 : 44;
+      const barH = rowH >= 64 ? 8 : 5;
+      const barGap = rowH >= 64 ? 7 : 4;
+      const cascade = n > 1 ? Math.min(0.22, 1.8 / (n - 1)) : 0;
       ctx.save();
       ctx.globalAlpha = panelA;
       ctx.fillStyle = 'rgba(8,10,16,0.88)';
@@ -544,39 +644,47 @@ export function drawNewsFrame(
       ctx.clip();
       ctx.fillStyle = 'rgba(255,255,255,0.6)';
       ctx.font = 'bold 20px Arial, sans-serif';
-      ctx.fillText('TOP FELT INTENSITIES', px + 26, py + 38);
+      ctx.fillText('TOP FELT INTENSITIES', px + 26, py + (headH <= 50 ? 33 : 38));
+      ctx.textAlign = 'right';
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.font = 'bold 16px Arial, sans-serif';
+      ctx.fillText(`TOP ${n}`, px + pw - 20, py + 37);
+      ctx.textAlign = 'left';
       shakes.forEach((r, i) => {
-        const rp = easeOutCubic(clamp01((t - (tl.feltStart + 0.15 + 0.22 * i)) / 0.45));
+        const rp = easeOutCubic(clamp01((t - (tl.feltStart + 0.15 + cascade * i)) / 0.45));
         if (rp <= 0) return;
         const ry = py + headH + i * rowH;
         ctx.save();
         ctx.globalAlpha = panelA * rp;
         ctx.translate(-40 * (1 - rp), 0);
-        // Intensity chip.
+        // Intensity chip, vertically centered in the row.
         const color = shakeChipColor(r.intensity);
+        const chipY = ry + (rowH - chipH) / 2;
         ctx.fillStyle = color;
-        rr(ctx, px + 24, ry + 14, 62, 44, 9);
+        rr(ctx, px + 24, chipY, chipW, chipH, 8);
         ctx.fill();
         ctx.fillStyle = '#05070c';
-        ctx.font = 'bold 22px Arial, sans-serif';
+        ctx.font = `bold ${Math.round(chipH * 0.5)}px Arial, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(r.intensity.toUpperCase(), px + 55, ry + 37);
+        ctx.fillText(r.intensity.toUpperCase(), px + 24 + chipW / 2, chipY + chipH / 2);
         ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
-        // Place name (up to 2 lines so long "City, Province" labels fit).
+        // Place name (up to 2 lines when the row is tall enough).
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 20px Arial, sans-serif';
-        const nameLines = wrapText(ctx, panelArea(r.area), pw - 128).slice(0, 2);
-        nameLines.forEach((l, li) => ctx.fillText(l, px + 100, ry + 20 + li * 25));
+        ctx.font = `bold ${fs}px Arial, sans-serif`;
+        const nameLines = wrapText(ctx, panelArea(r.area), pw - 128).slice(0, maxNameLines);
+        const contentH = nameLines.length * lineH + barGap + barH;
+        const startY = ry + Math.max(4, (rowH - contentH) / 2);
+        nameLines.forEach((l, li) => ctx.fillText(l, px + 100, startY + li * lineH + lineH / 2));
+        ctx.textBaseline = 'alphabetic';
         // Shake bar.
         const lvl = rank[r.intensity.toUpperCase()] ?? 0;
-        const barY = ry + 24 + nameLines.length * 25;
+        const barY = startY + nameLines.length * lineH + barGap;
         ctx.fillStyle = 'rgba(255,255,255,0.12)';
-        rr(ctx, px + 100, barY, pw - 128, 8, 4);
+        rr(ctx, px + 100, barY, pw - 128, barH, barH / 2);
         ctx.fill();
         ctx.fillStyle = color;
-        rr(ctx, px + 100, barY, (pw - 128) * (lvl / 10) * rp, 8, 4);
+        rr(ctx, px + 100, barY, (pw - 128) * (lvl / 10) * rp, barH, barH / 2);
         ctx.fill();
         ctx.restore();
       });
@@ -739,6 +847,8 @@ export function NewsVideoReportModal({
   const musicRef = useRef<HTMLAudioElement | null>(null);
   const recRef = useRef<MediaRecorder | null>(null);
   const viewRef = useRef<MosaicView | null>(null);
+  const contoursRef = useRef<MmiContour[]>([]);
+  const dyfiRef = useRef<DyfiPoint[]>([]);
   const spokenRef = useRef<Set<number>>(new Set());
   const lastTRef = useRef(-1);
   // Content-time clock: baseRef accumulates completed segments; runStartRef
@@ -771,15 +881,16 @@ export function NewsVideoReportModal({
     }
   }, []);
 
-  const meta = useMemo<NewsMeta>(
-    () => ({
-      intensity: intensity ?? '',
+  const meta = useMemo<NewsMeta>(() => {
+    const topShakes = (shakes ?? []).slice(0, NEWS_MAX_FELT_ROWS);
+    return {
+      // Keep the headline intensity at least as high as the felt rows.
+      intensity: maxIntensityLabel(intensity, ...topShakes.map((r) => r.intensity)),
       threat: tsunamiThreat ?? '',
       source: source ?? 'usgs',
-      shakes: (shakes ?? []).slice(0, 3),
-    }),
-    [intensity, tsunamiThreat, shakes, source],
-  );
+      shakes: topShakes,
+    };
+  }, [intensity, tsunamiThreat, shakes, source]);
   const metaRef = useRef(meta);
   useEffect(() => {
     metaRef.current = meta;
@@ -842,6 +953,31 @@ export function NewsVideoReportModal({
     };
   }, [earthquake]);
 
+  // USGS map overlays for the preview: MMI contours + DYFI response points.
+  // Both are optional; a failure or missing product just draws nothing.
+  useEffect(() => {
+    let cancelled = false;
+    contoursRef.current = [];
+    dyfiRef.current = [];
+    const query = {
+      datetime: earthquake.datetime,
+      source: source ?? 'usgs',
+      latitude: earthquake.latitude,
+      longitude: earthquake.longitude,
+    };
+    Promise.all([
+      fetchMmiContours(query).catch(() => []),
+      fetchDyfiPoints(query).catch(() => []),
+    ]).then(([cs, pts]) => {
+      if (cancelled) return;
+      contoursRef.current = cs;
+      dyfiRef.current = pts;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [earthquake, source]);
+
   // Render loop: preview loops forever; recording runs once and stops.
   useEffect(() => {
     if (phase !== 'preview' && phase !== 'recording') return;
@@ -856,7 +992,7 @@ export function NewsVideoReportModal({
       const tRaw = baseRef.current + (pausedRef.current ? 0 : (now - runStartRef.current) / 1000);
       if (phase === 'recording' && tRaw >= durRef.current) {
         const tEnd = durRef.current;
-        drawNewsFrame(ctx, viewRef.current, earthquake, metaRef.current, scriptRef.current, tEnd);
+        drawNewsFrame(ctx, viewRef.current, earthquake, metaRef.current, scriptRef.current, tEnd, contoursRef.current, dyfiRef.current);
         recRef.current?.stop();
         return;
       }
@@ -881,7 +1017,7 @@ export function NewsVideoReportModal({
           }
         }
       }
-      drawNewsFrame(ctx, viewRef.current, earthquake, metaRef.current, scriptRef.current, t);
+      drawNewsFrame(ctx, viewRef.current, earthquake, metaRef.current, scriptRef.current, t, contoursRef.current, dyfiRef.current);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);

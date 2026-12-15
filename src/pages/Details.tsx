@@ -12,7 +12,7 @@ import { buildWaveform } from '../lib/seismogram';
 import { ImageModal } from '../components/ImageModal';
 import { StaticMapCover } from '../components/StaticMapCover';
 import { VideoReportModal } from '../components/VideoReport';
-import { NewsVideoReportModal } from '../components/NewsVideoReport';
+import { NewsVideoReportModal, NEWS_MAX_FELT_ROWS } from '../components/NewsVideoReport';
 import { estimateAffectedRadiusKm, extractMaxIntensity, extractShakeRows } from '../lib/videoMeta';
 import { useAuth } from '../context/AuthContext';
 import { ActiveFaultsLayer } from '../components/ActiveFaultsLayer';
@@ -1157,7 +1157,7 @@ export function Details() {
           tsunamiThreat: tsunamiInfo?.label ?? '',
           // Reported (human felt reports with place names) first —
           // instrumental UTM grid codes only when no reported rows exist.
-          shakes: (() => { const s = extractShakeRows(details?.reportedIntensities); return s.length > 0 ? s : extractShakeRows(details?.instrumentalIntensities); })(),
+          shakes: (() => { const s = extractShakeRows(details?.reportedIntensities, NEWS_MAX_FELT_ROWS); return s.length > 0 ? s : extractShakeRows(details?.instrumentalIntensities, NEWS_MAX_FELT_ROWS); })(),
           usgsEventId: isUsgs ? (extractUsgsEventId(activeLink || earthquake.link) ?? undefined) : undefined,
           infoNo: dataSource === 'phivolcs' ? (bulletin?.no ?? undefined) : undefined,
         }),
@@ -1869,7 +1869,7 @@ export function Details() {
           earthquake={earthquake}
           intensity={extractMaxIntensity(details?.instrumentalIntensities, details?.reportedIntensities)}
           tsunamiThreat={tsunamiInfo?.label ?? ''}
-          shakes={(() => { const s = extractShakeRows(details?.reportedIntensities, 3); return s.length > 0 ? s : extractShakeRows(details?.instrumentalIntensities, 3); })()}
+          shakes={(() => { const s = extractShakeRows(details?.reportedIntensities, NEWS_MAX_FELT_ROWS); return s.length > 0 ? s : extractShakeRows(details?.instrumentalIntensities, NEWS_MAX_FELT_ROWS); })()}
           source={dataSource}
           onClose={() => setShowNewsReport(false)}
         />

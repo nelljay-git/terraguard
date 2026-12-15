@@ -279,8 +279,15 @@ export interface MmiContour {
   coords: number[][][];
 }
 
-export async function fetchMmiContours(q: { usgsEventId?: string }, timeoutMs = 9000): Promise<MmiContour[]> {
-  const eventId = q.usgsEventId;
+export async function fetchMmiContours(q: DyfiQuery, timeoutMs = 9000): Promise<MmiContour[]> {
+  let eventId = q.usgsEventId;
+  if (!eventId) {
+    const utcMs = quakeTimeToUtcMs(q.datetime, q.source);
+    const lat = parseFloat(q.latitude || '');
+    const lng = parseFloat(q.longitude || '');
+    if (utcMs == null || isNaN(lat) || isNaN(lng)) return [];
+    eventId = (await resolveEventId(utcMs, lat, lng, timeoutMs)) ?? undefined;
+  }
   if (!eventId) return [];
   try {
     const detail = await fetchJson(`${USGS_QUERY}?format=geojson&eventid=${encodeURIComponent(eventId)}`, timeoutMs);

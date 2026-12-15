@@ -36,7 +36,7 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
-import { drawNewsFrame, buildNewsScript, newsTimeline, NEWS_DUR, formatLocalDateTime, pesoLosses, type NewsMeta, type NewsScriptLine } from '../src/components/NewsVideoReport.js';
+import { drawNewsFrame, buildNewsScript, newsTimeline, NEWS_DUR, NEWS_MAX_FELT_ROWS, formatLocalDateTime, pesoLosses, type NewsMeta, type NewsScriptLine } from '../src/components/NewsVideoReport.js';
 import {
   W,
   H,
@@ -50,8 +50,8 @@ import {
   type MosaicView,
 } from '../src/components/VideoReport.js';
 import type { PhivolcsEarthquake } from '../src/api/phivolcs.js';
-import { fetchDyfiShakeText, fetchMmiContours, fetchUsgsCityShakeText } from '../src/lib/dyfi.js';
-import { extractShakeRows, estimateAffectedRadiusKm, estimateDamage, isKnownIntensity } from '../src/lib/videoMeta.js';
+import { fetchDyfiPoints, fetchDyfiShakeText, fetchMmiContours, fetchUsgsCityShakeText, type DyfiPoint, type MmiContour } from '../src/lib/dyfi.js';
+import { extractShakeRows, estimateAffectedRadiusKm, estimateDamage, isKnownIntensity, maxIntensityLabel } from '../src/lib/videoMeta.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -253,18 +253,12 @@ async function fbPreflight(pageId: string, pageToken: string): Promise<boolean> 
   }
 }
 
-// Heuristic max intensity from MMI contour levels (same roman mapping the
-// /remembering-debug page uses) — only fetched when the payload has no
-// intensity of its own and a USGS event id is available.
-async function intensityFromContours(usgsEventId?: string): Promise<string> {
-  if (!usgsEventId) return '';
-  try {
-    const cs = await fetchMmiContours({ usgsEventId });
-    const maxV = cs.reduce((a, c) => Math.max(a, c.value || 0), 0);
-    return ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'][Math.max(1, Math.min(12, Math.round(maxV)))] || '';
-  } catch {
-    return '';
-  }
+// Max intensity from MMI contour levels (same roman mapping the
+// /remembering-debug page uses) — used when the payload has no intensity.
+function intensityFromContours(cs: MmiContour[]): string {
+  const maxV = cs.reduce((a, c) => Math.max(a, c.value || 0), 0);
+  if (cs.length === 0 || maxV <= 0) return '';
+  return ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'][Math.max(1, Math.min(12, Math.round(maxV)))] || '';
 }
 
 // ===== main =====
@@ -283,29 +277,55 @@ async function main(): Promise<void> {
   quake.finalReport = quake.finalReport || ex.finalReport || false;
   if (!quake.latitude || !quake.longitude) throw new Error('QUAKE_JSON missing latitude/longitude');
 
-  // Intensity for the script: payload first, then USGS MMI contours.
-  if (!quake.intensity) quake.intensity = await intensityFromContours(quake.usgsEventId);
+  // USGS overlay products: MMI contours (map lines + intensity fallback) and
+  // DYFI response points (map dots). Both are optional and never fatal.
+  const overlayQuery = {
+    usgsEventId: quake.usgsEventId,
+    datetime: quake.datetime,
+    source: quake.source || 'usgs',
+    latitude: quake.latitude,
+    longitude: quake.longitude,
+  };
+  let contours: MmiContour[] = [];
+  let dyfi: DyfiPoint[] = [];
+  try {
+    [contours, dyfi] = await Promise.all([
+      fetchMmiContours(overlayQuery),
+      fetchDyfiPoints(overlayQuery),
+    ]);
+  } catch (e) {
+    console.error('USGS overlays fetch failed (non-fatal):', e instanceof Error ? e.message : e);
+  }
+  console.log(`mmi contours: ${contours.length}, dyfi points: ${dyfi.length}`);
 
-  // Top felt reports (strongest first): dispatch rows first, then USGS DYFI,
-  // then PAGER city shaking as fallback — the same products the Details page
-  // uses. Never fatal: [] simply drops the felt line and panel.
-  quake.shakes = quake.shakes ?? ex.shakes ?? [];
-  if (quake.shakes.length === 0 && quake.usgsEventId) {
+  // Intensity for the script: payload first, then USGS MMI contours.
+  if (!quake.intensity) quake.intensity = intensityFromContours(contours);
+
+  // Felt rows (strongest first): prefer fresh DYFI rows so the panel lists
+  // every available place, then dispatch rows, then PAGER cities as fallback.
+  // Never fatal: [] simply drops the felt line and panel.
+  let shakes = quake.shakes ?? ex.shakes ?? [];
+  if (quake.usgsEventId) {
     try {
-      let rows = extractShakeRows(await fetchDyfiShakeText(quake.usgsEventId));
+      let rows = extractShakeRows(await fetchDyfiShakeText(quake.usgsEventId), NEWS_MAX_FELT_ROWS);
       let via = 'dyfi';
-      if (rows.length === 0) {
-        rows = extractShakeRows(await fetchUsgsCityShakeText(quake.usgsEventId));
+      if (rows.length === 0 && shakes.length === 0) {
+        rows = extractShakeRows(await fetchUsgsCityShakeText(quake.usgsEventId), NEWS_MAX_FELT_ROWS);
         via = 'pager';
       }
       if (rows.length > 0) {
-        quake.shakes = rows;
+        shakes = rows;
         console.log(`felt rows via ${via}: ${rows.length} (top ${rows[0].intensity} ${rows[0].area})`);
       }
     } catch (e) {
       console.error('felt rows fetch failed (non-fatal):', e instanceof Error ? e.message : e);
     }
   }
+  quake.shakes = shakes;
+  // The headline intensity (spoken line, losses) must never read lower than
+  // the strongest felt report shown in the panel. ShakeMap contours can lag
+  // behind DYFI reports, so take the higher of the two sources.
+  quake.intensity = maxIntensityLabel(quake.intensity, ...(quake.shakes ?? []).map((r) => r.intensity));
   const meta: NewsMeta = {
     intensity: quake.intensity || '',
     threat: quake.threat || 'None',
@@ -411,7 +431,7 @@ async function main(): Promise<void> {
   const ctx = canvas.getContext('2d', { alpha: false } as unknown as Record<string, unknown>);
   for (let i = 0; i < total; i++) {
     const tt = i / outFps;
-    drawNewsFrame(ctx as unknown as CanvasRenderingContext2D, view, quake as PhivolcsEarthquake, meta, timedScript, tt);
+    drawNewsFrame(ctx as unknown as CanvasRenderingContext2D, view, quake as PhivolcsEarthquake, meta, timedScript, tt, contours, dyfi);
     fs.writeFileSync(path.join(outDir, `frame${String(i).padStart(4, '0')}.png`), canvas.toBuffer('image/png'));
     if (i % 240 === 0) console.log(`frame ${i}/${total}`);
   }
