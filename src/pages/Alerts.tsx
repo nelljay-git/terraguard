@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Bell, Info } from 'lucide-react';
 import { NotificationSettings } from '../components/NotificationSettings';
 import { PushSettings } from '../components/PushSettings';
+import { PreferredApiPicker } from '../components/PreferredApiPicker';
 import { IS_NATIVE } from '../lib/nativeHttp';
 import { AlertZoneManager } from '../components/AlertZoneManager';
 import './Alerts.css';
@@ -65,6 +66,7 @@ export function Alerts() {
           </div>
         ) : (
           <div className="alerts-section">
+            <PreferredApiPicker standalone />
             {IS_NATIVE ? <PushSettings /> : <NotificationSettings />}
           </div>
         )}
@@ -78,12 +80,12 @@ export function Alerts() {
             <li>Create alert zones by clicking locations on the map</li>
             <li>Set a magnitude threshold for each zone (e.g., M4.5+)</li>
             <li>
-              Push notifications follow the same feed — pick PHIVOLCS, USGS or EMSC in the app's
-              Settings (gear icon). Each notification states its source and never claims to be an
-              early warning.
+              Push notifications follow the same feed — pick PHIVOLCS, USGS or EMSC under Preferred
+              API above (or in Settings when signed in). Each notification states its source and never
+              claims to be an early warning.
             </li>
             <li>
-              When the app is open and visible, it polls the feed you picked in the app's Settings
+              When the app is open and visible, it polls the feed you picked above
               — PHIVOLCS by default, USGS or EMSC if you switched — every 60 seconds
             </li>
             <li>A matching event triggers a browser notification — after publication, not in advance</li>

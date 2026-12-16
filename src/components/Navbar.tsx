@@ -18,11 +18,13 @@ import {
   FileText,
   BookOpen,
   Waves,
+  Check,
+  ChevronDown,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { MOTION_FEATURE_ENABLED } from '../lib/featureFlags';
-import { getPreferredApi, PREFERRED_API_CHANGE_EVENT } from '../lib/apiPreference';
+import { API_OPTIONS, usePreferredApi } from '../lib/usePreferredApi';
 import { SettingsModal } from './SettingsModal';
 import { Notifications } from './Notifications';
 import logoSrc from '../assets/logo.png';
@@ -52,32 +54,30 @@ export function Navbar() {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, profile, signOut } = useAuth();
+  const {
+    selected: apiSource,
+    saving: sourceSaving,
+    error: sourceError,
+    choose: chooseSource,
+    signedIn: sourceSignedIn,
+  } = usePreferredApi();
   const [menuOpen, setMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [apiSource, setApiSource] = useState<'phivolcs' | 'usgs' | 'emsc'>(() => getPreferredApi());
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const sourceRef = useRef<HTMLDivElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const hamburgerRef = useRef<HTMLButtonElement | null>(null);
-
-  /* ── live source indicator ── */
-  useEffect(() => {
-    const sync = () => setApiSource(getPreferredApi());
-    window.addEventListener(PREFERRED_API_CHANGE_EVENT, sync);
-    window.addEventListener('storage', sync);
-    return () => {
-      window.removeEventListener(PREFERRED_API_CHANGE_EVENT, sync);
-      window.removeEventListener('storage', sync);
-    };
-  }, []);
 
   const closeMenu = () => setMenuOpen(false);
   const closeDrawer = () => setDrawerOpen(false);
 
-  /* Close drawer + account menu on every route change */
+  /* Close drawer + account menu + source menu on every route change */
   useEffect(() => {
     setDrawerOpen(false);
     setMenuOpen(false);
+    setSourceMenuOpen(false);
   }, [location.pathname]);
 
   /* Account dropdown: click-outside + Escape + arrow-key walk */
@@ -115,6 +115,42 @@ export function Navbar() {
       document.removeEventListener('keydown', handleKey);
     };
   }, [menuOpen]);
+
+  /* Source menu: click-outside + Escape + arrow-key walk */
+  useEffect(() => {
+    if (!sourceMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (sourceRef.current && !sourceRef.current.contains(e.target as Node)) {
+        setSourceMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSourceMenuOpen(false);
+        return;
+      }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+      const menu = sourceRef.current;
+      if (!menu) return;
+      const items = Array.from(menu.querySelectorAll<HTMLElement>('.nav-source-menu-item'));
+      if (items.length === 0) return;
+      e.preventDefault();
+      const current = items.indexOf(document.activeElement as HTMLElement);
+      let next: number;
+      if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = items.length - 1;
+      else if (current === -1) next = e.key === 'ArrowDown' ? 0 : items.length - 1;
+      else next = (current + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus();
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [sourceMenuOpen]);
 
   /* Drawer: Escape to close, scroll lock, simple focus trap, focus restore */
   useEffect(() => {
@@ -200,10 +236,54 @@ export function Navbar() {
 
         {/* Right cluster */}
         <div className="nav-cluster">
-          <span className={sourceClass} title={`Data source: ${sourceLabel}`}>
-            <span className="nav-source-dot" aria-hidden="true" />
-            {sourceLabel}
-          </span>
+          <div className="nav-source-wrap" ref={sourceRef} data-open={sourceMenuOpen ? 'true' : undefined}>
+            <button
+              type="button"
+              className={cn(sourceClass, 'nav-source-btn')}
+              onClick={() => {
+                setMenuOpen(false);
+                setSourceMenuOpen((o) => !o);
+              }}
+              aria-haspopup="true"
+              aria-expanded={sourceMenuOpen}
+              aria-controls="nav-source-menu"
+              title="Change data source"
+            >
+              <span className="nav-source-dot" aria-hidden="true" />
+              {sourceLabel}
+              <ChevronDown size={11} strokeWidth={2.5} className="nav-source-caret" aria-hidden="true" />
+            </button>
+            {sourceMenuOpen && (
+              <div className="nav-source-menu" id="nav-source-menu" role="menu" aria-label="Data source">
+                <div className="nav-source-menu-head">Data source</div>
+                {API_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={apiSource === opt.value}
+                    className="nav-source-menu-item"
+                    disabled={sourceSaving}
+                    onClick={() => {
+                      void chooseSource(opt.value).then((ok) => {
+                        if (ok) setSourceMenuOpen(false);
+                      });
+                    }}
+                  >
+                    <span className="nav-source-menu-text">
+                      <span className="nav-source-menu-label">{opt.label}</span>
+                      <span className="nav-source-menu-sub">{opt.sub}</span>
+                    </span>
+                    {apiSource === opt.value && <Check size={15} aria-hidden="true" />}
+                  </button>
+                ))}
+                {sourceError && <div className="nav-source-menu-error" role="alert">{sourceError}</div>}
+                <div className="nav-source-menu-hint">
+                  {sourceSignedIn ? 'Saved to your account' : 'Saved on this device only'}
+                </div>
+              </div>
+            )}
+          </div>
 
           <Notifications />
 
@@ -213,7 +293,10 @@ export function Navbar() {
                 <button
                   type="button"
                   className={cn('nav-account-btn', menuOpen && 'open')}
-                  onClick={() => setMenuOpen((o) => !o)}
+                  onClick={() => {
+                    setSourceMenuOpen(false);
+                    setMenuOpen((o) => !o);
+                  }}
                   aria-expanded={menuOpen}
                   aria-haspopup="true"
                   aria-controls="nav-account-menu"
@@ -382,10 +465,15 @@ export function Navbar() {
         </nav>
 
         <div className="nav-drawer-footer">
-          <span className="nav-drawer-source">
+          <Link
+            to="/alerts?tab=settings"
+            className={cn('nav-drawer-source', apiSource !== 'phivolcs' && `nav-source--${apiSource}`)}
+            onClick={closeDrawer}
+            title="Change data source"
+          >
             <span className="nav-source-dot" aria-hidden="true" />
-            {sourceLabel}
-          </span>
+            {sourceLabel} · Change
+          </Link>
           <span className="nav-drawer-cta">Earthquakes in real time</span>
         </div>
       </aside>

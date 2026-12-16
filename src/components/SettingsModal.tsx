@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 import { X, User, Save, Clock, Sun, Moon, Monitor, Download, Smartphone } from 'lucide-react';
 import { useAuth, type ThemePreference } from '../context/AuthContext';
-import { syncFcmSource } from '../lib/fcm';
+import { PreferredApiPicker } from './PreferredApiPicker';
 import {
   APK_DOWNLOAD_URL,
   fetchLatestRelease,
@@ -23,7 +23,7 @@ function formatDate(iso: string): string {
 }
 
 export function SettingsModal({ onClose }: { onClose: () => void }) {
-  const { profile, updateUsername, updateAvatarUrl, updateTheme, updatePreferredApi } = useAuth();
+  const { profile, updateUsername, updateAvatarUrl, updateTheme } = useAuth();
   const [value, setValue] = useState(profile?.username ?? '');
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -41,10 +41,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [themeError, setThemeError] = useState<string | null>(null);
   const [themeSuccess, setThemeSuccess] = useState<string | null>(null);
 
-  const [preferredApi, setPreferredApi] = useState<'phivolcs' | 'usgs' | 'emsc'>(profile?.preferred_api ?? 'phivolcs');
-  const [apiSaving, setApiSaving] = useState(false);
-  const [apiError, setApiError] = useState<string | null>(null);
-  const [apiSuccess, setApiSuccess] = useState<string | null>(null);
 
   // Latest APK info shown in the manual install/update section.
   const [apkRelease, setApkRelease] = useState<LatestRelease | null>(null);
@@ -170,39 +166,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const handleApiSave = async (next: 'phivolcs' | 'usgs' | 'emsc') => {
-    setApiError(null);
-    setApiSuccess(null);
-    setApiSaving(true);
-    const err = await updatePreferredApi(next);
-    if (err) {
-      setApiSaving(false);
-      setApiError(err);
-      return;
-    }
-    setPreferredApi(next);
-    // Flush the device's push source before reloading: the reload aborts
-    // in-flight requests, and a missed write leaves the worker on the old feed.
-    const synced = await syncFcmSource(next);
-    setApiSaving(false);
-    setApiSuccess(
-      synced
-        ? 'Preferred API saved. Reloading…'
-        : 'Preferred API saved. Push source will sync on next launch. Reloading…',
-    );
-    setTimeout(() => window.location.reload(), 600);
-  };
-
   const themeOptions: { value: ThemePreference; label: string; icon: ReactElement }[] = [
     { value: 'light', label: 'Light', icon: <Sun size={15} /> },
     { value: 'dark', label: 'Dark', icon: <Moon size={15} /> },
     { value: 'system', label: 'System', icon: <Monitor size={15} /> },
-  ];
-
-  const apiOptions: { value: 'phivolcs' | 'usgs' | 'emsc'; label: string; sub: string }[] = [
-    { value: 'phivolcs', label: 'PHIVOLCS', sub: 'Philippines' },
-    { value: 'usgs', label: 'USGS', sub: 'Global · M4.5+' },
-    { value: 'emsc', label: 'EMSC', sub: 'Global · M1.0+' },
   ];
 
   const apkFeatures = (apkRelease?.notes ?? '')
@@ -352,30 +319,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             {themeSuccess && <div className="settings-success" role="status">{themeSuccess}</div>}
           </div>
 
-          <div className="settings-api-section">
-            <span className="settings-field-label" id="settings-api-label">Preferred API</span>
-            <div className="settings-api-options" role="radiogroup" aria-labelledby="settings-api-label">
-              {apiOptions.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={preferredApi === opt.value}
-                  className={`settings-api-btn${preferredApi === opt.value ? ' active' : ''}`}
-                  onClick={() => handleApiSave(opt.value)}
-                  disabled={apiSaving}
-                >
-                  <strong>{opt.label}</strong>
-                  <small>{opt.sub}</small>
-                </button>
-              ))}
-            </div>
-            <p className="settings-hint">
-              Choose your preferred earthquake data source. This is saved to your account.
-            </p>
-            {apiError && <div className="settings-error" role="alert">{apiError}</div>}
-            {apiSuccess && <div className="settings-success" role="status">{apiSuccess}</div>}
-          </div>
+          <PreferredApiPicker />
 
           <div className="settings-apk-section">
             <span className="settings-field-label" id="settings-apk-label">Android App (APK)</span>
