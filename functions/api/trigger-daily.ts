@@ -2,10 +2,12 @@
 // Verifies caller's Supabase login (must match ADMIN_EMAIL), then triggers
 // the daily-earth-report workflow (workflow_dispatch). PAT never touches browser.
 
+import { isDevAdminRequest } from '../_shared/devAdmin';
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Dev-Admin-Password',
 };
 
 const DEFAULT_ADMIN = 'gianganwneljae@gmail.com';
@@ -28,7 +30,10 @@ export async function onRequest(context: { request: Request; env?: Record<string
   if (request.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405);
   const e: Record<string, unknown> = env ?? {};
 
+  // Local-admin (offline) path first: valid when Supabase is unreachable.
+  const devAdminOk = await isDevAdminRequest(request);
   const adminEmail = String(e.ADMIN_EMAIL ?? DEFAULT_ADMIN).toLowerCase();
+  if (!devAdminOk) {
   const auth = request.headers.get('Authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   if (!token) return json({ success: false, error: 'Missing login token' }, 401);
@@ -49,6 +54,7 @@ export async function onRequest(context: { request: Request; env?: Record<string
   const callerEmail = await getCallerEmail();
   if (!callerEmail) return json({ success: false, error: 'Invalid login token' }, 401);
   if (callerEmail !== adminEmail) return json({ success: false, error: 'Not authorized' }, 403);
+  }
 
   const dispatchToken = String(e.GH_DISPATCH_TOKEN ?? '').trim();
   const repo = String(e.GH_REPO ?? DEFAULT_REPO).trim();

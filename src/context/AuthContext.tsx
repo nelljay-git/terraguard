@@ -11,6 +11,7 @@ import {
   checkDevPassword,
   endDevAdminSession,
   readDevAdminSession,
+  rememberDevAdminPassword,
   startDevAdminSession,
 } from '../lib/devAuth';
 import type { User } from '@supabase/supabase-js';
@@ -157,6 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signInDevAdmin = async (password: string): Promise<string | null> => {
     const ok = await checkDevPassword(password);
     if (!ok) return 'Incorrect password.';
+    rememberDevAdminPassword(password);
     startDevAdminSession();
     setDevAdmin(true);
     return null;

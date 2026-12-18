@@ -1,4 +1,4 @@
-# Logs
+﻿# Logs
 logs
 *.log
 npm-debug.log*
@@ -42,6 +42,7 @@ supabase/.temp/
 
 # Wrangler local state / cache (can contain request metadata)
 worker-webhook/.wrangler/
+.wrangler/
 
 # Deploy configs with live secrets - never commit
 worker-webhook/wrangler-*.deploy.toml

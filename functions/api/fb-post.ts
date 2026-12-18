@@ -10,10 +10,12 @@
 // Required Pages env: FB_PAGE_ID, FB_USER_ACCESS_TOKEN, FB_APP_SECRET.
 // Optional: ADMIN_EMAIL, SUPABASE_URL, SUPABASE_ANON_KEY.
 
+import { isDevAdminRequest } from '../_shared/devAdmin';
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Dev-Admin-Password',
 };
 
 const FB_GRAPH_VERSION = 'v21.0';
@@ -238,7 +240,10 @@ export async function onRequest(context: { request: Request; env?: Record<string
   const e: Record<string, unknown> = env ?? {};
 
   // --- 1. Authenticate + authorize the caller ---
+  // Local-admin (offline) path first: valid when Supabase is unreachable.
+  const devAdminOk = await isDevAdminRequest(request);
   const adminEmail = String(e.ADMIN_EMAIL ?? DEFAULT_ADMIN).toLowerCase();
+  if (!devAdminOk) {
   const auth = request.headers.get('Authorization') ?? '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
   if (!token) return json({ success: false, error: 'Missing login token' }, 401);
@@ -262,6 +267,7 @@ export async function onRequest(context: { request: Request; env?: Record<string
   }
   if (callerEmail !== adminEmail) {
     return json({ success: false, error: 'Not authorized' }, 403);
+  }
   }
 
   // --- 2. Validate the quake payload ---

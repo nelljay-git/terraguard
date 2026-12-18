@@ -12,6 +12,23 @@
 const SALT = 'terraguard:dev-admin:2026';
 const HASH = '8e346ec9a4843e17c8a0161328993e90d5281542110775641eb23c13bdf5fecb';
 
+// The verified password is kept in memory only (never written to storage) so
+// server-side owner-only endpoints can be called as local admin. It is lost
+// on reload; expired sessions clear it too.
+let sessionPassword: string | null = null;
+
+export function rememberDevAdminPassword(password: string): void {
+  sessionPassword = password;
+}
+
+export function getDevAdminPassword(): string | null {
+  return sessionPassword;
+}
+
+export function clearDevAdminPassword(): void {
+  sessionPassword = null;
+}
+
 const SESSION_KEY = 'tg-dev-admin-until';
 const SESSION_MS = 12 * 60 * 60 * 1000; // 12 hours
 
@@ -48,6 +65,7 @@ export function readDevAdminSession(): boolean {
     const until = Number(raw);
     if (!Number.isFinite(until) || Date.now() > until) {
       sessionStorage.removeItem(SESSION_KEY);
+      sessionPassword = null;
       return false;
     }
     return true;
@@ -63,6 +81,7 @@ export function startDevAdminSession(): void {
 }
 
 export function endDevAdminSession(): void {
+  sessionPassword = null;
   try {
     sessionStorage.removeItem(SESSION_KEY);
   } catch { /* ignore storage errors */ }

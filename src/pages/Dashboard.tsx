@@ -14,7 +14,7 @@ import { Radio, RefreshCw, Shield, Clapperboard, Crosshair, X } from 'lucide-rea
 import { checkAlerts } from '../lib/alertSystem';
 import { DailyEarthReportModal } from '../components/DailyEarthReport';
 import { useAuth } from '../context/AuthContext';
-import { supabase } from '../lib/supabase';
+import { getAdminAuthHeaders } from '../lib/adminAuth';
 import { getStoredUserCoords, storeUserCoords, clearUserCoords, requestUserCoords, type UserCoords } from '../lib/userLocation';
 import './Dashboard.css';
 
@@ -96,12 +96,10 @@ export function Dashboard() {
   const triggerDaily = async () => {
     try {
       setTriggering(true);
-      const { data } = await supabase.auth.getSession();
-      const token = data.session?.access_token ?? '';
-      if (!token) throw new Error('Not logged in');
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/trigger-daily', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { ...authHeaders },
       });
       const j = (await res.json().catch(() => ({}))) as { success?: boolean; error?: string };
       if (!res.ok || !j.success) throw new Error(j.error || `HTTP ${res.status}`);

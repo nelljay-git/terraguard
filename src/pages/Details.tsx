@@ -2,7 +2,7 @@ import { useEffect, useState, useRef, useMemo, type KeyboardEvent } from 'react'
 import { useParams, Link, useLocation } from 'react-router-dom';
 import { fetchEarthquakeData, fetchArchiveData, fetchEarthquakeDetails, fetchBulletins, normalizeEarthquakes, normalizeEarthquake, type PhivolcsEarthquake, type NormalizedEarthquake, type EarthquakeDetails, type BulletinRef } from '../api/phivolcs';
 import { getPreferredApi } from '../lib/apiPreference';
-import { earthquakeToEqId, migrateEventEngagement, supabase } from '../lib/supabase';
+import { earthquakeToEqId, migrateEventEngagement } from '../lib/supabase';
 import { getSeverityColor, getSeverityLabel, haversineKm, timeAgo } from '../lib/utils';
 import { PH_PROVINCES, PH_CITIES } from '../data/phLocations';
 import { MapContainer, TileLayer, Marker, WMSTileLayer } from 'react-leaflet';
@@ -15,6 +15,7 @@ import { VideoReportModal } from '../components/VideoReport';
 import { NewsVideoReportModal, NEWS_MAX_FELT_ROWS } from '../components/NewsVideoReport';
 import { estimateAffectedRadiusKm, extractMaxIntensity, extractShakeRows } from '../lib/videoMeta';
 import { useAuth } from '../context/AuthContext';
+import { getAdminAuthHeaders } from '../lib/adminAuth';
 import { ActiveFaultsLayer } from '../components/ActiveFaultsLayer';
 import { UsgsMapLayers } from '../components/UsgsMapLayers';
 import { AftershockTracker } from '../components/AftershockTracker';
@@ -1086,12 +1087,10 @@ export function Details() {
     if (fbPostStatus === 'sending') return;
     setFbPostStatus('sending');
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
-      if (!token) throw new Error('Not signed in (no session token)');
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/fb-post', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           datetime: earthquake.datetime,
           latitude: earthquake.latitude,
@@ -1134,12 +1133,10 @@ export function Details() {
     if (videoPostStatus === 'sending') return;
     setVideoPostStatus('sending');
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const token = session?.access_token;
-      if (!token) throw new Error('Not signed in (no session token)');
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/video-trigger', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           datetime: earthquake.datetime,
           latitude: earthquake.latitude,
