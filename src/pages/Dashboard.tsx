@@ -91,8 +91,8 @@ export function Dashboard() {
   const currentMonth = new Date();
   const [showDaily, setShowDaily] = useState(false);
   const [triggering, setTriggering] = useState(false);
-  const { user } = useAuth();
-  const isDailyAllowed = (user?.email?.toLowerCase() ?? '') === 'gianganwneljae@gmail.com';
+  const { user, devAdmin } = useAuth();
+  const isDailyAllowed = devAdmin || (user?.email?.toLowerCase() ?? '') === 'gianganwneljae@gmail.com';
   const triggerDaily = async () => {
     try {
       setTriggering(true);

@@ -1,5 +1,5 @@
 import { useState, type ChangeEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Sparkles, Send, Eye, Trash2, KeyRound, ShieldAlert, Loader2, MessageCircle, Share2, AlertTriangle, CheckCircle2, Newspaper, ImagePlus, X, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -115,9 +115,11 @@ function splitTitleBody(text: string, fallbackTitle: string): { title: string; b
 }
 
 export function AiStudio() {
-  const { user, loading } = useAuth();
+  const { user, loading, devAdmin, signOutDevAdmin } = useAuth();
+  const navigate = useNavigate();
   const email = (user?.email ?? '').toLowerCase();
-  const allowed = !!user && DEFAULT_ADMINS.includes(email);
+  const allowed = devAdmin || (!!user && DEFAULT_ADMINS.includes(email));
+  const serverReady = !!user;
 
   const [baseUrl, setBaseUrl] = useState(() => localStorage.getItem(LS.base) ?? 'https://openrouter.ai/api/v1');
   const [apiKey, setApiKey] = useState(() => localStorage.getItem(LS.key) ?? '');
@@ -262,7 +264,7 @@ export function AiStudio() {
 
   const hasKey = apiKey.trim().length > 0;
   const overLimit = body.length > BODY_LIMIT;
-  const canPost = !busy && !improving && !posting && !uploading && !overLimit && (!!title.trim() || !!body.trim());
+  const canPost = !busy && !improving && !posting && !uploading && !overLimit && serverReady && (!!title.trim() || !!body.trim());
   const canImprove = !busy && !improving && !posting && (!!title.trim() || !!body.trim());
 
   function saveSettings() {
@@ -458,7 +460,7 @@ export function AiStudio() {
     );
   }
 
-  if (!user) {
+  if (!user && !devAdmin) {
     return (
       <div className="ai-container container">
         <div className="ai-card ai-gate">
@@ -494,6 +496,31 @@ export function AiStudio() {
           </div>
           <span className={`ai-key-pill${hasKey ? ' on' : ''}`}>{hasKey ? 'AI key saved' : 'No AI key'}</span>
         </div>
+
+        {devAdmin && (
+          <div className="ai-section" role="status">
+            <div className="ai-msg ok">
+              <ShieldAlert size={16} />
+              <span>
+                Local admin mode — signed in with the offline password, not Supabase.{' '}
+                {serverReady
+                  ? 'Server actions will use your Supabase session.'
+                  : 'Drafting and editing work; posting, image uploads and push notifications need a real Supabase sign-in.'}
+              </span>
+              <button
+                type="button"
+                className="ai-btn danger"
+                style={{ whiteSpace: 'nowrap', flexShrink: 0, alignSelf: 'center' }}
+                onClick={() => {
+                  signOutDevAdmin();
+                  navigate('/');
+                }}
+              >
+                Exit local admin
+              </button>
+            </div>
+          </div>
+        )}
 
         <section className="ai-section" aria-label="Generate draft">
           <h2 className="ai-step"><span className="ai-step-n">1</span> Generate draft</h2>
@@ -652,7 +679,7 @@ export function AiStudio() {
           {error && <p className="ai-msg error" role="alert"><AlertTriangle size={16} /> <span>{error}</span></p>}
           {result && <p className="ai-msg ok" role="status"><CheckCircle2 size={16} /> <span>{result}</span></p>}
           <div className="ai-actions">
-            <button type="button" className="ai-btn" disabled={busy || improving || posting}
+            <button type="button" className="ai-btn" disabled={busy || improving || posting || !serverReady}
               onClick={() => postNews(false, false, true)}>
               <Eye size={15} /> Preview
             </button>
@@ -706,7 +733,7 @@ export function AiStudio() {
           </div>
           {pushResult && <p className="ai-msg ok" role="status"><CheckCircle2 size={16} /> <span>{pushResult}</span></p>}
           <div className="ai-actions">
-            <button type="button" className="ai-btn primary" disabled={pushSending || !pushTitle.trim() || !pushBody.trim()}
+            <button type="button" className="ai-btn primary" disabled={pushSending || !serverReady || !pushTitle.trim() || !pushBody.trim()}
               onClick={sendAdminPush}>
               {pushSending ? (<><Loader2 size={15} className="spin" /> Sending…</>) : (<><Send size={15} /> Send push to users</>)}
             </button>

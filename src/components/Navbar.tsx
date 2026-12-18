@@ -53,7 +53,7 @@ const DRAWER_GROUPS: Array<{ label: string; paths: string[] }> = [
 export function Navbar() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, profile, signOut } = useAuth();
+  const { user, profile, signOut, devAdmin } = useAuth();
   const {
     selected: apiSource,
     saving: sourceSaving,
@@ -341,7 +341,7 @@ export function Navbar() {
                       <Bell size={16} aria-hidden="true" />
                       Notification Settings
                     </Link>
-                    {user?.email?.toLowerCase() === 'gianganwneljae@gmail.com' && (
+                    {(user?.email?.toLowerCase() === 'gianganwneljae@gmail.com' || devAdmin) && (
                       <>
                         <Link to="/ai" role="menuitem" className="nav-account-menu-item" onClick={closeMenu}>
                           <Shield size={16} aria-hidden="true" />
@@ -362,6 +362,16 @@ export function Navbar() {
                   </div>
                 )}
               </>
+            ) : devAdmin ? (
+              <Link
+                to="/ai"
+                className="nav-signin nav-admin-indicator"
+                title="Local admin session (offline) — open Admin Studio"
+                aria-label="Admin — local admin session"
+              >
+                <Shield size={16} aria-hidden="true" />
+                Admin
+              </Link>
             ) : (
               <Link to="/auth" className="nav-signin" title="Sign in / create account">
                 <User size={16} aria-hidden="true" />
@@ -449,6 +459,17 @@ export function Navbar() {
             <Bell size={18} className="nav-drawer-link-icon" aria-hidden="true" />
             Notification Settings
           </Link>
+
+          {devAdmin && (
+            <Link
+              to="/ai"
+              className={cn('nav-drawer-link', location.pathname === '/ai' && 'active')}
+              onClick={closeDrawer}
+            >
+              <Shield size={18} className="nav-drawer-link-icon" aria-hidden="true" />
+              Admin Studio (local)
+            </Link>
+          )}
 
           <Link to="/about" className="nav-drawer-link" onClick={closeDrawer}>
             <HelpCircle size={18} className="nav-drawer-link-icon" aria-hidden="true" />

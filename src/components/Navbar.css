@@ -401,6 +401,19 @@ button.nav-source:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2p
 :root[data-theme='light'] .nav-signin { color: #1d4ed8; }
 :root[data-theme='light'] .nav-signin:hover { color: #1e40af; }
 
+/* Local (offline) admin session indicator — replaces Sign In when /devloginterra is active */
+.nav-admin-indicator {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+
+.nav-admin-indicator:hover { background: rgba(239, 68, 68, 0.26); color: #fecaca; }
+.nav-admin-indicator:focus-visible { outline: 2px solid #ef4444; outline-offset: 2px; }
+
+:root[data-theme='light'] .nav-admin-indicator { color: #b91c1c; }
+:root[data-theme='light'] .nav-admin-indicator:hover { color: #991b1b; }
+
 /* Hamburger — hidden until the links fold away */
 .nav-menu-btn { display: none; }
 

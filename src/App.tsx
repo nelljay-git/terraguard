@@ -30,6 +30,7 @@ import { BlogPost } from './pages/BlogPost';
 import { VolcanoBulletin } from './pages/VolcanoBulletin';
 import { Tsunami } from './pages/Tsunami';
 import { AiStudio } from './pages/AiStudio';
+import { DevLoginTerra } from './pages/DevLoginTerra';
 import { MotionLab } from './pages/MotionLab';
 import { MOTION_FEATURE_ENABLED } from './lib/featureFlags';
 import RememberingDebug from './pages/RememberingDebug';
@@ -90,6 +91,7 @@ function App() {
           {/* Unlisted admin page: no nav link. The page itself enforces the
               email allowlist, and /post-news re-checks the signed-in user. */}
           <Route path="/ai" element={<AiStudio />} />
+          <Route path="/devloginterra" element={<DevLoginTerra />} />
           <Route path="/motion-lab" element={MOTION_FEATURE_ENABLED ? <MotionLab /> : <Navigate to="/" replace />} />
           <Route path="/remembering-debug" element={<RememberingDebug />} />
           <Route path="/news-video-debug" element={<NewsVideoDebug />} />

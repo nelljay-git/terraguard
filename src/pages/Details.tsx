@@ -387,8 +387,8 @@ export function Details() {
   const reportingAgency = dataSource === 'usgs' ? 'USGS' : dataSource === 'emsc' ? 'EMSC-CSEM' : 'PHIVOLCS-DOST';
   const isUsgs = dataSource === 'usgs';
   const [originExpanded, setOriginExpanded] = useState(false);
-  const { user } = useAuth();
-  const isWebhookAuthorized = user?.email?.toLowerCase() === 'gianganwneljae@gmail.com';
+  const { user, devAdmin } = useAuth();
+  const isWebhookAuthorized = devAdmin || user?.email?.toLowerCase() === 'gianganwneljae@gmail.com';
   const [webhookStatus, setWebhookStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');
   const [fbPostStatus, setFbPostStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');
   const [videoPostStatus, setVideoPostStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');

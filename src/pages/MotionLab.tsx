@@ -20,8 +20,8 @@ function Stat({ label, value, suffix }: { label: string; value: string | number;
 }
 
 export function MotionLab() {
-  const { user } = useAuth();
-  const isAdmin = user?.email?.toLowerCase() === FORUM_ADMIN_EMAIL.toLowerCase();
+  const { user, devAdmin } = useAuth();
+  const isAdmin = devAdmin || user?.email?.toLowerCase() === FORUM_ADMIN_EMAIL.toLowerCase();
   const lab = useMotionLab();
   const [dataset, setDataset] = useState<DatasetName>('SUSTAINED_OSCILLATION');
 

@@ -7,6 +7,12 @@ import {
   updatePreferredApi as dbUpdatePreferredApi,
 } from '../lib/supabase';
 import { setPreferredApi } from '../lib/apiPreference';
+import {
+  checkDevPassword,
+  endDevAdminSession,
+  readDevAdminSession,
+  startDevAdminSession,
+} from '../lib/devAuth';
 import type { User } from '@supabase/supabase-js';
 
 export type ThemePreference = 'system' | 'dark' | 'light';
@@ -26,10 +32,14 @@ interface AuthContextValue {
   user: User | null;
   profile: Profile | null;
   loading: boolean;
+  /** Local offline admin fallback (Supabase down) — see /devloginterra. */
+  devAdmin: boolean;
   signIn: (email: string, password: string) => Promise<string | null>;
   signUp: (email: string, password: string) => Promise<{ error: string | null; needsConfirmation: boolean }>;
   signInWithGoogle: () => Promise<string | null>;
   signOut: () => Promise<void>;
+  signInDevAdmin: (password: string) => Promise<string | null>;
+  signOutDevAdmin: () => void;
   updateUsername: (username: string) => Promise<string | null>;
   updateAvatarUrl: (url: string | null) => Promise<string | null>;
   updateTheme: (theme: ThemePreference) => Promise<string | null>;
@@ -42,6 +52,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [devAdmin, setDevAdmin] = useState(() => readDevAdminSession());
 
   async function loadProfile(uid: string, email: string) {
     const { data } = await supabase
@@ -143,6 +154,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await supabase.auth.signOut();
   };
 
+  const signInDevAdmin = async (password: string): Promise<string | null> => {
+    const ok = await checkDevPassword(password);
+    if (!ok) return 'Incorrect password.';
+    startDevAdminSession();
+    setDevAdmin(true);
+    return null;
+  };
+
+  const signOutDevAdmin = (): void => {
+    endDevAdminSession();
+    setDevAdmin(false);
+  };
+
   const updateUsername = async (username: string): Promise<string | null> => {
     if (!user) return 'Not signed in.';
     const error = await dbUpdateUsername(user.id, username);
@@ -182,7 +206,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, profile, loading, signIn, signUp, signInWithGoogle, signOut, updateUsername, updateAvatarUrl, updateTheme, updatePreferredApi }}
+      value={{ user, profile, loading, devAdmin, signIn, signUp, signInWithGoogle, signOut, signInDevAdmin, signOutDevAdmin, updateUsername, updateAvatarUrl, updateTheme, updatePreferredApi }}
     >
       {children}
     </AuthContext.Provider>
